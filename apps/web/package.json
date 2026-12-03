@@ -16,7 +16,7 @@
   "dependencies": {
     "@diane/shared": "*",
     "@hookform/resolvers": "^7.0.10",
-    "@tanstack/react-table": "^8.21.3",
+    "@tanstack/react-table": "^9.3.1",
     "browser-image-compression": "^2.0.2",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
