@@ -1,11 +1,1073 @@
 rules_version = '2';
 
-// Règles provisoires : TOUT est refusé.
-// Les règles réelles (docs/ARCHITECTURE.md §3.2) remplaceront ce fichier.
+// =============================================================================
+// Diane — règles de sécurité Firestore
+// Référence : docs/ARCHITECTURE.md §3.2 (matrice d'accès) ; moteur exécutable : packages/shared/src/permissions.ts.
+// Principe : REFUS PAR DÉFAUT. Tout ce qui n'est pas explicitement autorisé ci-dessous est refusé
+// (dont `courriels`, `limites`, `mfaAide`, toute collection inconnue et toute requête collectionGroup).
+// Les règles sont au moins aussi strictes que `peut()` ; les écarts (plus stricts) sont listés dans firebase/README.md.
+// L'API (compte de service) contourne ces règles : pré-dossiers, comptes, claims, fichiers, réservations, config.
+//
+// Structure : chaque règle calcule UNE fois le profil de l'appelant (`profil()`) puis le transmet (`p`) aux
+// fonctions de capacité. Cela borne le nombre d'expressions évaluées (limite de 1 000 par requête) et le nombre
+// de lectures get() (utilisateurs/{uid}, config/securite, config/portail, dossier parent : ≤ 4 par document).
+// =============================================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
+
+    // -------------------------------------------------------------------------
+    // Identité de l'appelant
+    // -------------------------------------------------------------------------
+
+    function connecte() {
+      return request.auth != null;
+    }
+
+    // Document utilisateurs/{uid} de l'appelant (une seule lecture par requête : get() est mis en cache).
+    function moi() {
+      return get(/databases/$(database)/documents/utilisateurs/$(request.auth.uid)).data;
+    }
+
+    function securite() {
+      return get(/databases/$(database)/documents/config/securite).data;
+    }
+
+    function portail() {
+      return get(/databases/$(database)/documents/config/portail).data;
+    }
+
+    // Second facteur TOTP, sauf si config/securite.mfaObligatoire == false (config absente => 2FA exigé).
+    function mfaOk() {
+      return request.auth.token.get('firebase', {}).get('sign_in_second_factor', null) == 'totp'
+        || securite().get('mfaObligatoire', true) == false;
+    }
+
+    // Profil effectif de l'appelant :
+    // - role : rôle du document SI le compte est actif, que le claim concorde et (personnel) que le 2FA est
+    //   satisfait ; sinon 'refuse' (aucune capacité). Le bénéficiaire n'a pas de 2FA exigé.
+    // - perm : permissions granulaires (admin) ; poles ; dossierId (bénéficiaire).
+    // Non connecté ou sans document utilisateurs/{uid} : l'évaluation échoue => refus.
+    function profil() {
+      let u = moi();
+      let r = u.get('role', '');
+      let concordant = u.get('actif', false) == true && request.auth.token.get('role', null) == r;
+      let valide = concordant
+        && (r == 'beneficiaire'
+            || (r in ['superadmin', 'admin', 'intervenant', 'accueil', 'benevole'] && mfaOk()));
+      return {
+        'uid': request.auth.uid,
+        'role': valide ? r : 'refuse',
+        'perm': u.get('permissions', {}),
+        'poles': u.get('poles', []),
+        'dossierId': u.get('dossierId', null)
+      };
+    }
+
+    function estPersonnel(p) {
+      return p.role in ['superadmin', 'admin', 'intervenant', 'accueil', 'benevole'];
+    }
+
+    // Personnel hors bénévole.
+    function estPersonnelMetier(p) {
+      return p.role in ['superadmin', 'admin', 'intervenant', 'accueil'];
+    }
+
+    function estValide(p) {
+      return estPersonnel(p) || p.role == 'beneficiaire';
+    }
+
+    function superadmin(p) {
+      return p.role == 'superadmin';
+    }
+
+    function admin(p) {
+      return p.role == 'admin';
+    }
+
+    function intervenant(p) {
+      return p.role == 'intervenant';
+    }
+
+    function accueil(p) {
+      return p.role == 'accueil';
+    }
+
+    function beneficiaire(p) {
+      return p.role == 'beneficiaire';
+    }
+
+    // Niveau d'une permission granulaire de l'admin (lu dans son document ; 0 par défaut).
+    function adminNiv(p, champ, n) {
+      return p.role == 'admin' && p.perm.get(champ, 0) >= n;
+    }
+
+    function moduleActif(m) {
+      return portail().modules[m].actif == true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation de valeurs
+    // -------------------------------------------------------------------------
+
+    function texte(v, max) {
+      return v is string && v.size() <= max;
+    }
+
+    function texteRequis(v, max) {
+      return v is string && v.size() >= 1 && v.size() <= max;
+    }
+
+    function texteOpt(m, k, max) {
+      return !(k in m) || texte(m[k], max);
+    }
+
+    function liste(v, max) {
+      return v is list && v.size() <= max;
+    }
+
+    function listeOpt(m, k, max) {
+      return !(k in m) || liste(m[k], max);
+    }
+
+    function dateCivileOpt(m, k) {
+      return !(k in m) || (m[k] is string && m[k].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
+    function horodatageOpt(m, k) {
+      return !(k in m) || m[k] is timestamp;
+    }
+
+    function enumOpt(m, k, valeurs) {
+      return !(k in m) || m[k] in valeurs;
+    }
+
+    function domaines() {
+      return ['social', 'logement', 'insertion', 'aide_materielle', 'psychosocial'];
+    }
+
+    // Champs d'audit d'un document métier créé par le client (horodatages = serverTimestamp()).
+    function auditCreation(n) {
+      return n.creePar == request.auth.uid && n.creeLe == request.time
+        && n.modifiePar == request.auth.uid && n.modifieLe == request.time;
+    }
+
+    // Mise à jour : création immuable, modification horodatée par le serveur et attribuée à l'appelant.
+    function auditMaj(a, n) {
+      return n.creePar == a.creePar && n.creeLe == a.creeLe
+        && n.modifiePar == request.auth.uid && n.modifieLe == request.time;
+    }
+
+    function cles(n, autorisees) {
+      return n.keys().hasOnly(autorisees);
+    }
+
+    function modifies(a, n) {
+      return n.diff(a).affectedKeys();
+    }
+
+    // -------------------------------------------------------------------------
+    // Capacités relatives à un dossier (p = profil, d = données du document dossier)
+    // -------------------------------------------------------------------------
+
+    function partageEquipeBase() {
+      return securite().get('partageEquipeBase', true) == true;
+    }
+
+    function intervenantEquipe(p, d) {
+      return p.role == 'intervenant' && p.uid in d.equipeIds;
+    }
+
+    function proprietaire(p, d) {
+      return p.role == 'beneficiaire' && d.beneficiaireUid == p.uid;
+    }
+
+    // « base » côté personnel : lecteurs de la fiche de base.
+    function lireBasePersonnel(p, d) {
+      return superadmin(p)
+        || adminNiv(p, 'dossiers', 1)
+        || accueil(p)
+        || (intervenant(p) && (p.uid in d.equipeIds || partageEquipeBase()));
+    }
+
+    function lireBase(p, d) {
+      return lireBasePersonnel(p, d) || proprietaire(p, d);
+    }
+
+    // Rédacteurs de la fiche de base (dossier.modifierBase).
+    function redacteurFiche(p, d) {
+      return superadmin(p) || adminNiv(p, 'dossiers', 1) || accueil(p) || intervenantEquipe(p, d);
+    }
+
+    // Rédacteurs « complets » (champs non pilotés de la fiche hors identité) : accueil exclu.
+    function redacteurComplet(p, d) {
+      return superadmin(p) || adminNiv(p, 'dossiers', 1) || intervenantEquipe(p, d);
+    }
+
+    // dossier.lireSensible / ecrireSensible (évaluations, historique, pièces sensibles, urgences).
+    function sensible(p, d) {
+      return superadmin(p) || adminNiv(p, 'dossiers', 2) || intervenantEquipe(p, d);
+    }
+
+    // dossier.piloter : statut, clôture, archivage, référent, équipe.
+    function pilote(p, d) {
+      return superadmin(p) || adminNiv(p, 'dossiers', 2) || adminNiv(p, 'assignations', 2) || intervenantEquipe(p, d);
+    }
+
+    // =========================================================================
+    // utilisateurs/{uid} — lecture : soi-même (sans autre condition, pour l'amorçage de session), superadmin.
+    // Écriture : API uniquement.
+    // =========================================================================
+    match /utilisateurs/{cible} {
+      allow get: if connecte() && request.auth.uid == cible;
+      allow read: if superadmin(profil());
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // equipe/{uid} — personnel ; bénéficiaire : son référent uniquement (lecture unitaire). API uniquement.
+    // =========================================================================
+    match /equipe/{membre} {
+      function referentDuBeneficiaire(p) {
+        return beneficiaire(p) && p.dossierId is string
+          && get(/databases/$(database)/documents/dossiers/$(p.dossierId)).data.referentId == membre;
+      }
+      allow list: if estPersonnel(profil());
+      allow get: if estPersonnel(profil()) || referentDuBeneficiaire(profil());
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // config/* — portail et organisme : publics ; securite et ari : tout utilisateur connecté.
+    // Aucune écriture client (API).
+    // =========================================================================
+    match /config/{nom} {
+      allow get: if nom in ['portail', 'organisme']
+        || (connecte() && nom in ['securite', 'ari']);
+      allow list, write: if false;
+    }
+
+    // =========================================================================
+    // statistiques/* — lecture selon le périmètre ; écriture API uniquement.
+    // =========================================================================
+    match /statistiques/{id} {
+      function lecture(p) {
+        return superadmin(p)
+          || adminNiv(p, 'statistiques', 2)
+          || (adminNiv(p, 'statistiques', 1) && id.matches('^pole_.+$') && id.replace('^pole_', '') in p.poles)
+          || (intervenant(p) && id == 'intervenant_' + p.uid);
+      }
+      allow get: if lecture(profil());
+      allow list: if superadmin(profil()) || adminNiv(profil(), 'statistiques', 2);
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // audit/{id} — création seule, champs strictement validés ; lecture superadmin ; jamais modifié ni supprimé.
+    // =========================================================================
+    match /audit/{id} {
+      function auditValide(p, n) {
+        return estValide(p)
+          && cles(n, ['date', 'acteurId', 'acteurRole', 'acteurNom', 'action', 'cible', 'details', 'source'])
+          && n.keys().hasAll(['date', 'acteurId', 'acteurRole', 'action', 'cible', 'source'])
+          && n.acteurId == p.uid
+          && n.acteurRole == p.role
+          && n.date == request.time
+          && n.source == 'client'
+          && n.action in ['connexion', 'lecture', 'creation', 'modification', 'suppression', 'export',
+                          'telechargement', 'permission', 'configuration', 'ari', 'effacement']
+          && n.cible is map
+          && n.cible.keys().hasOnly(['type', 'id', 'dossierId'])
+          && texteRequis(n.cible.get('type', null), 60)
+          && texteOpt(n.cible, 'id', 200)
+          && texteOpt(n.cible, 'dossierId', 200)
+          && texteOpt(n, 'details', 2000)
+          && texteOpt(n, 'acteurNom', 200);
+      }
+      allow create: if auditValide(profil(), request.resource.data);
+      allow read: if superadmin(profil());
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // notifications/{id}
+    // =========================================================================
+    match /notifications/{id} {
+      function lienInterneOpt(n) {
+        return !('lien' in n) || (texte(n.lien, 500) && n.lien.matches('^/([^/].*)?$'));
+      }
+      // Socle commun à toute création client : liste fermée de champs, émetteur = appelant, non lue, heure serveur.
+      function socleNotification(p, n) {
+        return cles(n, ['destinataireId', 'emetteurId', 'type', 'titre', 'corps', 'lien', 'dossierId', 'lu', 'creeLe'])
+          && texteRequis(n.destinataireId, 128)
+          && n.emetteurId == p.uid
+          && lienInterneOpt(n)
+          && n.lu == false
+          && n.creeLe == request.time;
+      }
+      function notificationPersonnel(p, n) {
+        return estPersonnel(p)
+          && socleNotification(p, n)
+          // `systeme` est réservé à l'API.
+          && n.type in ['inactivite', 'rdv_manque', 'echeance_document', 'pre_dossier', 'message', 'tache',
+                        'rappel_rdv', 'consentement']
+          && texteRequis(n.titre, 200)
+          && texteOpt(n, 'corps', 2000)
+          && texteOpt(n, 'dossierId', 200);
+      }
+      // Bénéficiaire : uniquement « nouveau message » vers un membre de l'équipe de SON dossier,
+      // module messagerie actif, textes courts (le contenu du message n'y figure pas).
+      // get() : utilisateurs/{uid}, dossiers/{dossierId}, config/portail.
+      function notificationBeneficiaire(p, n) {
+        return beneficiaire(p)
+          && socleNotification(p, n)
+          && n.type == 'message'
+          && texteRequis(n.titre, 120)
+          && texteOpt(n, 'corps', 120)
+          && texteRequis(n.get('dossierId', null), 200)
+          && notificationVersEquipe(p, n, get(/databases/$(database)/documents/dossiers/$(n.dossierId)).data)
+          && moduleActif('messagerie');
+      }
+      function notificationVersEquipe(p, n, d) {
+        return d.beneficiaireUid == p.uid && n.destinataireId in d.equipeIds;
+      }
+      function destinataire(p, r) {
+        return estValide(p) && r.destinataireId == p.uid;
+      }
+      allow read: if destinataire(profil(), resource.data);
+      allow create: if notificationPersonnel(profil(), request.resource.data)
+        || notificationBeneficiaire(profil(), request.resource.data);
+      allow update: if destinataire(profil(), resource.data)
+        && modifies(resource.data, request.resource.data).hasOnly(['lu'])
+        && request.resource.data.lu is bool;
+      allow delete: if destinataire(profil(), resource.data);
+    }
+
+    // =========================================================================
+    // dossiers/{dossierId} — fiche de base
+    // =========================================================================
+    match /dossiers/{dossierId} {
+
+      function statuts() {
+        return ['pre_dossier', 'actif', 'en_attente', 'clos', 'archive', 'refuse'];
+      }
+
+      function clesDossier() {
+        return ['numero', 'statut', 'canal', 'identite', 'coordonnees', 'situationMatrimoniale', 'recherche',
+                'cleDoublon', 'referentId', 'equipeIds', 'beneficiaireUid', 'domaines', 'urgenceGlobale',
+                'urgences', 'consentement', 'ouvertLe', 'dernierContactLe', 'cloture', 'archiveLe',
+                'conservationJusquau', 'creeLe', 'creePar', 'modifieLe', 'modifiePar'];
+      }
+
+      function identiteValide(i) {
+        return i is map
+          && texteRequis(i.get('nom', null), 200)
+          && texteRequis(i.get('prenom', null), 200)
+          && texteOpt(i, 'nomUsage', 200)
+          && texteOpt(i, 'lieuNaissance', 200)
+          && texteOpt(i, 'langueInterpretariat', 200)
+          && dateCivileOpt(i, 'dateNaissance')
+          && listeOpt(i, 'langues', 20);
+      }
+
+      function coordonneesValides(c) {
+        return c is map
+          && listeOpt(c, 'telephones', 10)
+          && texteOpt(c, 'courriel', 254)
+          && texteOpt(c, 'adresseDomiciliation', 2000);
+      }
+
+      // Résumé du consentement porté par la fiche.
+      function consentementResumeValide(c) {
+        return c is map
+          && c.keys().hasOnly(['statut', 'partageEquipe', 'partagePartenaires', 'expireLe'])
+          && c.get('statut', null) in ['absent', 'valide', 'retire', 'expire']
+          && c.get('partageEquipe', null) is bool
+          && c.get('partagePartenaires', null) is bool
+          && dateCivileOpt(c, 'expireLe');
+      }
+
+      // Invariants vérifiés à la création et à chaque mise à jour.
+      function dossierCoherent(n) {
+        return n.statut in statuts()
+          && identiteValide(n.identite)
+          && coordonneesValides(n.coordonnees)
+          && liste(n.recherche, 100)
+          && texte(n.cleDoublon, 500)
+          && liste(n.equipeIds, 50)
+          && liste(n.domaines, 5)
+          && (n.referentId == null || (n.referentId is string && n.referentId in n.equipeIds))
+          && (n.get('urgenceGlobale', null) == null
+              || n.urgenceGlobale in ['faible', 'modere', 'eleve', 'critique'])
+          && (!('urgences' in n) || n.urgences is map)
+          && (!('consentement' in n) || consentementResumeValide(n.consentement))
+          && enumOpt(n, 'situationMatrimoniale',
+                     ['celibataire', 'marie', 'conjoint_fait', 'separe', 'divorce', 'veuf', 'non_precise'])
+          && dateCivileOpt(n, 'conservationJusquau');
+      }
+
+      // Équipe initiale autorisée selon le créateur.
+      function equipeInitialeAutorisee(p, n) {
+        return superadmin(p) || adminNiv(p, 'dossiers', 2) || adminNiv(p, 'assignations', 2)
+          || (accueil(p) && n.equipeIds.hasOnly([n.referentId]))
+          || (intervenant(p) && n.equipeIds.hasOnly([p.uid]) && (n.referentId == null || n.referentId == p.uid))
+          || (n.equipeIds.size() == 0 && n.referentId == null);
+      }
+
+      function creationValide(p, n) {
+        return (superadmin(p) || adminNiv(p, 'dossiers', 1) || intervenant(p) || accueil(p))
+          && cles(n, clesDossier())
+          && n.keys().hasAll(['numero', 'statut', 'canal', 'identite', 'coordonnees', 'recherche', 'cleDoublon',
+                              'referentId', 'equipeIds', 'beneficiaireUid', 'domaines',
+                              'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+          && auditCreation(n)
+          && n.numero is string && n.numero.matches('^D-[0-9]{6}-[A-Z0-9]{4}$')
+          // Le pré-dossier (`pre_dossier`, canal `portail`) est créé exclusivement par l'API.
+          && n.statut in ['actif', 'en_attente']
+          && n.canal in ['accueil', 'intervenant']
+          && n.beneficiaireUid == null
+          && !('cloture' in n) && !('archiveLe' in n)
+          && (!('ouvertLe' in n) || n.ouvertLe == request.time)
+          && horodatageOpt(n, 'dernierContactLe')
+          && dossierCoherent(n)
+          && equipeInitialeAutorisee(p, n);
+      }
+
+      // --- Groupes de champs pour les mises à jour ---
+      // Modifiables par tout rédacteur de la fiche de base (accueil compris).
+      function champsIdentite() {
+        return ['identite', 'coordonnees', 'situationMatrimoniale', 'recherche', 'cleDoublon', 'consentement'];
+      }
+      function champsFiche() {
+        return ['domaines', 'dernierContactLe'];
+      }
+      function champsSensibles() {
+        return ['urgenceGlobale', 'urgences'];
+      }
+      function champsPilotage() {
+        return ['statut', 'cloture', 'archiveLe', 'referentId', 'equipeIds', 'ouvertLe', 'conservationJusquau'];
+      }
+      function champsModifiables() {
+        return ['identite', 'coordonnees', 'situationMatrimoniale', 'recherche', 'cleDoublon',
+                'domaines', 'consentement', 'dernierContactLe',
+                'urgenceGlobale', 'urgences',
+                'statut', 'cloture', 'archiveLe', 'referentId', 'equipeIds', 'ouvertLe', 'conservationJusquau',
+                'modifieLe', 'modifiePar'];
+      }
+
+      // Accueil : validation d'un pré-dossier et attribution du référent, rien d'autre.
+      function accueilPilotageAutorise(p, a, n, ch) {
+        return accueil(p)
+          && ch.hasOnly(['statut', 'referentId', 'equipeIds', 'ouvertLe', 'identite', 'coordonnees',
+                         'situationMatrimoniale', 'recherche', 'cleDoublon', 'consentement',
+                         'modifieLe', 'modifiePar'])
+          && (!ch.hasAny(['statut']) || (a.statut == 'pre_dossier' && n.statut in ['actif', 'refuse']))
+          && (!ch.hasAny(['ouvertLe']) || (a.statut == 'pre_dossier' && n.ouvertLe == request.time))
+          // L'équipe ne gagne que le (nouveau) référent et ne perd que l'ancien référent.
+          && n.equipeIds.toSet().difference(a.equipeIds.toSet()).hasOnly([n.referentId])
+          && a.equipeIds.toSet().difference(n.equipeIds.toSet()).hasOnly([a.referentId]);
+      }
+
+      function pilotageValide(n, ch) {
+        return (!ch.hasAny(['statut']) || n.statut != 'pre_dossier')
+          && (!ch.hasAny(['archiveLe']) || !('archiveLe' in n) || n.archiveLe == request.time)
+          && (!ch.hasAny(['ouvertLe']) || !('ouvertLe' in n) || n.ouvertLe == request.time)
+          && (!ch.hasAny(['cloture']) || !('cloture' in n) || (
+                n.cloture is map
+                && n.cloture.keys().hasOnly(['date', 'motif', 'bilan', 'par'])
+                && n.cloture.motif in ['objectifs_atteints', 'reorientation', 'demenagement', 'fin_demande',
+                                       'perte_contact', 'autre']
+                && texteRequis(n.cloture.bilan, 20000)
+                && n.cloture.par == request.auth.uid
+                && n.cloture.date == request.time));
+      }
+
+      function miseAJourValide(p, a, n) {
+        let ch = modifies(a, n);
+        let peutFiche = redacteurFiche(p, a);
+        let peutPiloter = pilote(p, a);
+        return (peutFiche || peutPiloter)
+          && !ch.hasAny(['numero', 'creeLe', 'creePar', 'canal', 'beneficiaireUid'])
+          && ch.hasOnly(champsModifiables())
+          && auditMaj(a, n)
+          && dossierCoherent(n)
+          && (!ch.hasAny(champsIdentite()) || peutFiche)
+          && (!ch.hasAny(champsFiche()) || redacteurComplet(p, a))
+          && (!ch.hasAny(champsSensibles()) || sensible(p, a))
+          && (!ch.hasAny(champsPilotage())
+              || (peutPiloter && pilotageValide(n, ch))
+              || accueilPilotageAutorise(p, a, n, ch));
+      }
+
+      allow get, list: if lireBase(profil(), resource.data);
+      allow create: if creationValide(profil(), request.resource.data);
+      allow update: if miseAJourValide(profil(), resource.data, request.resource.data);
+      allow delete: if false;
+
+      // ----------------------------------------------------------------------
+      // Sous-collections : le dossier parent est relu (get) pour equipeIds / beneficiaireUid.
+      // ----------------------------------------------------------------------
+      function parent() {
+        return get(/databases/$(database)/documents/dossiers/$(dossierId)).data;
+      }
+
+      // --- contacts ---
+      match /contacts/{id} {
+        function valide(n) {
+          return cles(n, ['nom', 'prenom', 'lien', 'telephone', 'courriel', 'role', 'notes',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texteRequis(n.nom, 200) && texteOpt(n, 'prenom', 200) && texteRequis(n.lien, 200)
+            && texteOpt(n, 'telephone', 40) && texteOpt(n, 'courriel', 254) && texteOpt(n, 'notes', 2000)
+            && n.role in ['urgence', 'proche', 'tuteur', 'curateur', 'autre'];
+        }
+        allow read: if lireBase(profil(), parent());
+        allow create: if redacteurFiche(profil(), parent()) && valide(request.resource.data)
+          && auditCreation(request.resource.data);
+        allow update: if redacteurFiche(profil(), parent()) && valide(request.resource.data)
+          && auditMaj(resource.data, request.resource.data);
+        allow delete: if redacteurFiche(profil(), parent());
+      }
+
+      // --- foyer ---
+      match /foyer/{id} {
+        function valide(n) {
+          return cles(n, ['nom', 'prenom', 'dateNaissance', 'lien', 'aCharge', 'notes',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texteOpt(n, 'nom', 200) && texteRequis(n.prenom, 200) && dateCivileOpt(n, 'dateNaissance')
+            && n.lien in ['enfant', 'conjoint', 'parent', 'fratrie', 'autre']
+            && n.aCharge is bool && texteOpt(n, 'notes', 2000);
+        }
+        allow read: if lireBase(profil(), parent());
+        allow create: if redacteurFiche(profil(), parent()) && valide(request.resource.data)
+          && auditCreation(request.resource.data);
+        allow update: if redacteurFiche(profil(), parent()) && valide(request.resource.data)
+          && auditMaj(resource.data, request.resource.data);
+        allow delete: if redacteurFiche(profil(), parent());
+      }
+
+      // --- consentements : création ; seule la révocation (une fois) est modifiable ; pas de suppression ---
+      match /consentements/{id} {
+        function valide(n) {
+          return cles(n, ['versionTexte', 'finalites', 'partageEquipe', 'partagePartenaires', 'mode',
+                          'signatureDataUrl', 'documentId', 'signataire', 'recueilliPar', 'date',
+                          'valideJusquau', 'creeLe', 'creePar'])
+            && texteRequis(n.versionTexte, 40) && texteRequis(n.finalites, 20000)
+            && n.partageEquipe is bool && n.partagePartenaires is bool
+            && n.mode in ['signature_electronique', 'papier_televerse', 'verbal_consigne']
+            && (!('signatureDataUrl' in n) || (texte(n.signatureDataUrl, 204832)
+                && n.signatureDataUrl.matches('^data:image/png;base64,.*')))
+            && texteOpt(n, 'documentId', 200)
+            && texteRequis(n.signataire, 200)
+            && n.recueilliPar == request.auth.uid
+            && n.date is timestamp
+            && dateCivileOpt(n, 'valideJusquau')
+            && n.creePar == request.auth.uid && n.creeLe == request.time;
+        }
+        function revocationValide(a, n) {
+          return modifies(a, n).hasOnly(['revocation'])
+            && !('revocation' in a)
+            && n.revocation is map
+            && n.revocation.keys().hasOnly(['date', 'motif', 'par'])
+            && n.revocation.par == request.auth.uid
+            && n.revocation.date == request.time
+            && texteOpt(n.revocation, 'motif', 2000);
+        }
+        allow read: if lireBase(profil(), parent());
+        allow create: if redacteurFiche(profil(), parent()) && valide(request.resource.data);
+        allow update: if redacteurFiche(profil(), parent()) && revocationValide(resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- evaluations : sensibles ; une évaluation validée est figée ---
+      match /evaluations/{id} {
+        function valide(n) {
+          return cles(n, ['type', 'date', 'domaines', 'urgenceGlobale', 'synthese', 'indicateurs', 'valide',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && n.type in ['initiale', 'bilan', 'finale']
+            && n.date is timestamp
+            && n.domaines is map && n.domaines.keys().hasOnly(['logement', 'alimentation', 'finances_droits',
+                                                               'emploi_formation', 'sante_psychosocial'])
+            && n.urgenceGlobale in ['faible', 'modere', 'eleve', 'critique']
+            && texte(n.synthese, 20000)
+            && (!('indicateurs' in n) || n.indicateurs is map);
+        }
+        // plan.validerBilan : superadmin, admin plans ≥ 3 (avec dossiers ≥ 2), intervenant de l'équipe.
+        function validationAutorisee(p, d, n) {
+          return !('valide' in n)
+            || ((superadmin(p) || (adminNiv(p, 'plans', 3) && adminNiv(p, 'dossiers', 2)) || intervenantEquipe(p, d))
+                && n.valide is map && n.valide.keys().hasOnly(['par', 'le'])
+                && n.valide.par == request.auth.uid && n.valide.le == request.time);
+        }
+        function creation(p, d, n) {
+          return sensible(p, d) && valide(n) && auditCreation(n) && validationAutorisee(p, d, n);
+        }
+        function maj(p, d, a, n) {
+          return sensible(p, d) && !('valide' in a) && valide(n) && auditMaj(a, n) && validationAutorisee(p, d, n);
+        }
+        allow read: if sensible(profil(), parent());
+        allow create: if creation(profil(), parent(), request.resource.data);
+        allow update: if maj(profil(), parent(), resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- historique : sensible ---
+      match /historique/{id} {
+        function valide(n) {
+          return cles(n, ['type', 'organisme', 'referentExterne', 'nature', 'statut', 'dateDebut', 'dateFin',
+                          'notes', 'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && n.type in ['accompagnement', 'demarche']
+            && texteRequis(n.organisme, 200) && texteOpt(n, 'referentExterne', 200)
+            && texteRequis(n.nature, 200)
+            && n.statut in ['en_cours', 'termine', 'en_attente', 'refuse', 'inconnu']
+            && dateCivileOpt(n, 'dateDebut') && dateCivileOpt(n, 'dateFin') && texteOpt(n, 'notes', 2000);
+        }
+        allow read: if sensible(profil(), parent());
+        allow create: if sensible(profil(), parent()) && valide(request.resource.data)
+          && auditCreation(request.resource.data);
+        allow update: if sensible(profil(), parent()) && valide(request.resource.data)
+          && auditMaj(resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- documents (métadonnées ; le fichier est géré par l'API) ---
+      match /documents/{id} {
+        function sensibiliteDe(categorie) {
+          return categorie in ['identite', 'domicile', 'consentement'] ? 'administratif' : 'sensible';
+        }
+        function valide(n) {
+          return cles(n, ['nom', 'categorie', 'sensibilite', 'description', 'statut', 'origine', 'visiblePortail',
+                          'fichier', 'dateExpiration', 'alertesEnvoyees', 'demandePar', 'deposePar',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texteRequis(n.nom, 200)
+            && n.categorie in ['identite', 'domicile', 'ressources', 'sante', 'decision_administrative',
+                               'consentement', 'autre']
+            // La sensibilité est dérivée de la catégorie : impossible de « déclasser » une pièce sensible.
+            && n.sensibilite == sensibiliteDe(n.categorie)
+            && texteOpt(n, 'description', 2000)
+            && n.statut in ['demande', 'depose', 'valide', 'refuse']
+            && n.origine in ['equipe', 'portail']
+            && n.visiblePortail is bool
+            && dateCivileOpt(n, 'dateExpiration')
+            && texteOpt(n, 'demandePar', 128) && texteOpt(n, 'deposePar', 128);
+        }
+        // Droits du personnel sur une pièce d'une classe donnée.
+        // (sensible ⊂ redacteurFiche ⊂ lireBasePersonnel : formulation compatible avec les requêtes de liste.)
+        function ecritureClasse(p, d, sens) {
+          return (sens == 'administratif' && redacteurFiche(p, d)) || sensible(p, d);
+        }
+        function lecture(p, d, r) {
+          return (r.sensibilite == 'administratif' && lireBasePersonnel(p, d))
+            || sensible(p, d)
+            || (proprietaire(p, d) && r.visiblePortail == true);
+        }
+        function sansChampsApi(n) {
+          return !('fichier' in n) && !('alertesEnvoyees' in n) && !('sha256' in n);
+        }
+        function creation(p, d, n) {
+          return valide(n) && auditCreation(n) && sansChampsApi(n)
+            && ((estPersonnel(p) && ecritureClasse(p, d, n.sensibilite) && n.origine == 'equipe')
+                || (proprietaire(p, d)
+                    && moduleActif('depotPieces')
+                    && n.origine == 'portail'
+                    && n.visiblePortail == true
+                    && n.statut in ['depose', 'demande']
+                    && (!('deposePar' in n) || n.deposePar == p.uid)
+                    && !('demandePar' in n)));
+        }
+        // Personnel autorisé sur l'ancienne ET la nouvelle classe ; `fichier`, `sha256`, `origine`,
+        // `alertesEnvoyees` ne sont jamais modifiables par un client.
+        function maj(p, d, a, n) {
+          return estPersonnel(p)
+            && ecritureClasse(p, d, a.sensibilite)
+            && ecritureClasse(p, d, n.sensibilite)
+            && valide(n)
+            && auditMaj(a, n)
+            && !modifies(a, n).hasAny(['fichier', 'sha256', 'origine', 'alertesEnvoyees']);
+        }
+        allow read: if lecture(profil(), parent(), resource.data);
+        allow create: if creation(profil(), parent(), request.resource.data);
+        allow update: if maj(profil(), parent(), resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- notes ---
+      match /notes/{id} {
+        function ecrivain(p, d) {
+          return superadmin(p) || adminNiv(p, 'notes', 2) || intervenantEquipe(p, d);
+        }
+        function lecture(p, d, r) {
+          // superadmin et admin notes == 3 : toutes les notes (requête de liste sans filtre possible).
+          return superadmin(p)
+            || adminNiv(p, 'notes', 3)
+            || (r.confidentialite == 'equipe' && (adminNiv(p, 'notes', 1) || intervenantEquipe(p, d)))
+            // Membre du cercle : intervenant ou admin habilité aux notes (jamais accueil/bénévole).
+            || (r.confidentialite == 'confidentielle' && p.uid in r.cercle
+                && (intervenant(p) || adminNiv(p, 'notes', 1)));
+        }
+        function valide(n) {
+          return cles(n, ['auteurId', 'auteurNom', 'date', 'dureeMin', 'modalite', 'thematiques', 'contenu',
+                          'confidentialite', 'cercle', 'brouillonAri',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texte(n.auteurNom, 200)
+            && n.date is timestamp
+            && (!('dureeMin' in n) || (n.dureeMin is int && n.dureeMin >= 0 && n.dureeMin <= 1440))
+            && n.modalite in ['entretien', 'appel', 'visite_domicile', 'intervention_rue', 'partenaire',
+                              'courriel', 'accompagnement', 'autre']
+            && liste(n.thematiques, 5)
+            && texteRequis(n.contenu, 50000)
+            && n.confidentialite in ['equipe', 'confidentielle']
+            && liste(n.cercle, 50)
+            && (n.confidentialite != 'confidentielle' || n.auteurId in n.cercle)
+            && (!('brouillonAri' in n) || n.brouillonAri is bool);
+        }
+        function creation(p, d, n) {
+          return ecrivain(p, d) && valide(n) && n.auteurId == p.uid && auditCreation(n);
+        }
+        // Modification : l'auteur, toujours habilité à écrire, dans les 24 h suivant `creeLe`.
+        function maj(p, d, a, n) {
+          return ecrivain(p, d)
+            && a.auteurId == p.uid
+            && request.time < a.creeLe + duration.value(24, 'h')
+            && valide(n)
+            && !modifies(a, n).hasAny(['auteurId', 'auteurNom'])
+            && auditMaj(a, n);
+        }
+        allow read: if lecture(profil(), parent(), resource.data);
+        allow create: if creation(profil(), parent(), request.resource.data);
+        allow update: if maj(profil(), parent(), resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- plan d'accompagnement ---
+      function lecturePlan(p, d, r) {
+        return superadmin(p) || adminNiv(p, 'plans', 1) || intervenantEquipe(p, d)
+          || (proprietaire(p, d) && r.partageBeneficiaire == true && moduleActif('planPartage'));
+      }
+      function ecriturePlan(p, d) {
+        return superadmin(p) || adminNiv(p, 'plans', 2) || intervenantEquipe(p, d);
+      }
+
+      match /objectifs/{id} {
+        function valide(n) {
+          return cles(n, ['titre', 'description', 'domaine', 'horizon', 'statut', 'partageBeneficiaire', 'ordre',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texteRequis(n.titre, 200) && texteOpt(n, 'description', 2000)
+            && n.domaine in domaines()
+            && n.horizon in ['court', 'moyen', 'long']
+            && n.statut in ['actif', 'atteint', 'abandonne']
+            && n.partageBeneficiaire is bool && n.ordre is number;
+        }
+        allow read: if lecturePlan(profil(), parent(), resource.data);
+        allow create: if ecriturePlan(profil(), parent()) && valide(request.resource.data)
+          && auditCreation(request.resource.data);
+        allow update: if ecriturePlan(profil(), parent()) && valide(request.resource.data)
+          && auditMaj(resource.data, request.resource.data);
+        allow delete: if ecriturePlan(profil(), parent());
+      }
+
+      match /etapes/{id} {
+        function valide(n) {
+          return cles(n, ['objectifId', 'titre', 'description', 'responsableType', 'responsableId',
+                          'responsableNom', 'echeance', 'ressources', 'statut', 'partageBeneficiaire', 'ordre',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texteRequis(n.objectifId, 200) && texteRequis(n.titre, 200) && texteOpt(n, 'description', 2000)
+            && n.responsableType in ['intervenant', 'beneficiaire', 'partenaire', 'benevole']
+            && texteOpt(n, 'responsableId', 128) && texteOpt(n, 'responsableNom', 200)
+            && dateCivileOpt(n, 'echeance') && texteOpt(n, 'ressources', 2000)
+            && n.statut in ['a_planifier', 'en_cours', 'en_attente_tiers', 'atteint', 'reporte']
+            && n.partageBeneficiaire is bool && n.ordre is number;
+        }
+        allow read: if lecturePlan(profil(), parent(), resource.data);
+        allow create: if ecriturePlan(profil(), parent()) && valide(request.resource.data)
+          && auditCreation(request.resource.data);
+        allow update: if ecriturePlan(profil(), parent()) && valide(request.resource.data)
+          && auditMaj(resource.data, request.resource.data);
+        allow delete: if ecriturePlan(profil(), parent());
+      }
+
+      // Révisions : instantané complet (y compris éléments non partagés) → jamais lisible par le bénéficiaire.
+      match /planRevisions/{id} {
+        function valide(n) {
+          return cles(n, ['date', 'commentaire', 'instantane', 'par', 'parNom'])
+            && n.date == request.time
+            && texte(n.commentaire, 2000)
+            && n.instantane is map
+            && n.instantane.keys().hasOnly(['objectifs', 'etapes'])
+            && liste(n.instantane.get('objectifs', []), 200)
+            && liste(n.instantane.get('etapes', []), 1000)
+            && n.par == request.auth.uid
+            && texte(n.parNom, 200);
+        }
+        function lecture(p, d) {
+          return superadmin(p) || adminNiv(p, 'plans', 1) || intervenantEquipe(p, d);
+        }
+        allow read: if lecture(profil(), parent());
+        allow create: if ecriturePlan(profil(), parent()) && valide(request.resource.data);
+        allow update, delete: if false;
+      }
+
+      // --- orientations ---
+      match /orientations/{id} {
+        function acces(p, d) {
+          return superadmin(p) || adminNiv(p, 'assignations', 2) || adminNiv(p, 'dossiers', 2)
+            || intervenantEquipe(p, d);
+        }
+        function valide(n) {
+          return cles(n, ['partenaireId', 'partenaireNom', 'motif', 'domaine', 'statut', 'retour', 'ficheLiaison',
+                          'consentementVerifie', 'dateEnvoi', 'historiqueStatuts',
+                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+            && texteRequis(n.partenaireId, 200) && texteRequis(n.partenaireNom, 200)
+            && texteRequis(n.motif, 5000)
+            && n.domaine in domaines()
+            && n.statut in ['envoyee', 'contact_effectue', 'acceptee', 'liste_attente', 'refusee']
+            && texteOpt(n, 'retour', 2000) && texteOpt(n, 'ficheLiaison', 20000)
+            && n.consentementVerifie is bool
+            && n.dateEnvoi is timestamp
+            && liste(n.historiqueStatuts, 100);
+        }
+        allow read: if acces(profil(), parent());
+        allow create: if acces(profil(), parent()) && valide(request.resource.data)
+          && auditCreation(request.resource.data);
+        allow update: if acces(profil(), parent()) && valide(request.resource.data)
+          && auditMaj(resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- messages ---
+      match /messages/{id} {
+        function acces(p, d) {
+          return superadmin(p) || adminNiv(p, 'dossiers', 2) || intervenantEquipe(p, d)
+            || (proprietaire(p, d) && moduleActif('messagerie'));
+        }
+        function creation(p, d, n) {
+          return acces(p, d)
+            && cles(n, ['auteurId', 'auteurRole', 'auteurNom', 'contenu', 'creeLe', 'luPar'])
+            && n.auteurId == p.uid
+            && n.auteurRole == (beneficiaire(p) ? 'beneficiaire' : 'personnel')
+            && texte(n.auteurNom, 200)
+            && texteRequis(n.contenu, 5000)
+            && n.creeLe == request.time
+            && liste(n.luPar, 1) && n.luPar.hasOnly([p.uid]);
+        }
+        // Seul `luPar` change, et uniquement par l'ajout de soi-même.
+        function lectureMarquee(p, d, a, n) {
+          return acces(p, d)
+            && modifies(a, n).hasOnly(['luPar'])
+            && n.luPar is list
+            && !(p.uid in a.luPar)
+            && n.luPar.size() == a.luPar.size() + 1
+            && n.luPar.hasAll(a.luPar)
+            && p.uid in n.luPar;
+        }
+        allow read: if acces(profil(), parent());
+        allow create: if creation(profil(), parent(), request.resource.data);
+        allow update: if lectureMarquee(profil(), parent(), resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      // --- interne (contrôle des doublons, etc.) : lecture rédacteurs de la fiche ; API uniquement en écriture ---
+      match /interne/{id} {
+        allow read: if redacteurFiche(profil(), parent());
+        allow write: if false;
+      }
+    }
+
+    // =========================================================================
+    // rendezVous/{id}
+    // =========================================================================
+    match /rendezVous/{id} {
+      function lecture(p, r) {
+        return superadmin(p) || admin(p) || intervenant(p) || accueil(p)
+          || (beneficiaire(p) && r.beneficiaireUid == p.uid && r.visiblePortail == true);
+      }
+      function redacteur(p) {
+        return superadmin(p) || adminNiv(p, 'dossiers', 1) || adminNiv(p, 'assignations', 1)
+          || intervenant(p) || accueil(p);
+      }
+      // Un rendez-vous lié à un bénéficiaire doit l'être au dossier dont il est titulaire.
+      function beneficiaireCoherent(n) {
+        return n.beneficiaireUid == null
+          || (n.beneficiaireUid is string && n.dossierId is string
+              && get(/databases/$(database)/documents/dossiers/$(n.dossierId)).data.beneficiaireUid
+                 == n.beneficiaireUid);
+      }
+      function valide(n) {
+        return cles(n, ['titre', 'type', 'categorie', 'debut', 'fin', 'dossierId', 'dossierNumero',
+                        'beneficiaireNom', 'beneficiaireUid', 'participantsDossierIds', 'intervenantIds', 'lieu',
+                        'statut', 'visiblePortail', 'rappels', 'notesLogistiques',
+                        'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+          && texteRequis(n.titre, 200)
+          && n.type in ['individuel', 'collectif']
+          && n.categorie in ['accueil', 'evaluation', 'suivi', 'atelier', 'accompagnement', 'autre']
+          && n.debut is timestamp && n.fin is timestamp && n.fin > n.debut
+          && (n.dossierId == null || texteRequis(n.dossierId, 200))
+          && texteOpt(n, 'dossierNumero', 40) && texteOpt(n, 'beneficiaireNom', 200)
+          && listeOpt(n, 'participantsDossierIds', 100)
+          && liste(n.intervenantIds, 50)
+          && n.lieu is map
+          && n.statut in ['planifie', 'confirme', 'realise', 'manque', 'annule']
+          && n.visiblePortail is bool
+          && texteOpt(n, 'notesLogistiques', 2000);
+      }
+      function creation(p, n) {
+        return redacteur(p) && valide(n) && auditCreation(n)
+          && n.rappels == {'envoyes': []}
+          && beneficiaireCoherent(n);
+      }
+      function maj(p, a, n) {
+        let ch = modifies(a, n);
+        return redacteur(p) && valide(n) && auditMaj(a, n)
+          && !ch.hasAny(['rappels', 'creneauId'])
+          && (!ch.hasAny(['beneficiaireUid', 'dossierId']) || beneficiaireCoherent(n));
+      }
+      allow read: if lecture(profil(), resource.data);
+      allow create: if creation(profil(), request.resource.data);
+      allow update: if maj(profil(), resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // creneaux/{id} — la réservation (statut `reserve`, rendezVousId) passe par l'API.
+    // =========================================================================
+    match /creneaux/{id} {
+      function valide(n) {
+        return cles(n, ['debut', 'fin', 'intervenantId', 'intervenantNom', 'categorie', 'lieu', 'statut',
+                        'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+          && n.debut is timestamp && n.fin is timestamp && n.fin > n.debut
+          && texteRequis(n.intervenantId, 128) && texte(n.intervenantNom, 200)
+          && n.categorie in ['accueil', 'evaluation', 'suivi']
+          && n.lieu is map
+          && n.statut in ['libre', 'annule'];
+      }
+      function lecture(p, r) {
+        return estPersonnelMetier(p)
+          || (beneficiaire(p) && r.statut == 'libre' && moduleActif('priseRdv'));
+      }
+      allow read: if lecture(profil(), resource.data);
+      allow create: if estPersonnelMetier(profil()) && valide(request.resource.data)
+        && auditCreation(request.resource.data);
+      allow update: if estPersonnelMetier(profil())
+        && resource.data.statut != 'reserve'
+        && valide(request.resource.data)
+        && auditMaj(resource.data, request.resource.data);
+      allow delete: if estPersonnelMetier(profil()) && resource.data.statut != 'reserve';
+    }
+
+    // =========================================================================
+    // salles/{id}
+    // =========================================================================
+    match /salles/{id} {
+      function valide(n) {
+        return cles(n, ['nom', 'capacite', 'emplacement', 'actif', 'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+          && texteRequis(n.nom, 200)
+          && (!('capacite' in n) || (n.capacite is int && n.capacite >= 0 && n.capacite <= 10000))
+          && texteOpt(n, 'emplacement', 200)
+          && n.actif is bool;
+      }
+      function redacteur(p) {
+        return superadmin(p) || admin(p) || accueil(p);
+      }
+      allow read: if estPersonnelMetier(profil());
+      allow create: if redacteur(profil()) && valide(request.resource.data)
+        && auditCreation(request.resource.data);
+      allow update: if redacteur(profil()) && valide(request.resource.data)
+        && auditMaj(resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // partenaires/{id}
+    // =========================================================================
+    match /partenaires/{id} {
+      function valide(n) {
+        return cles(n, ['nom', 'categories', 'domaines', 'description', 'criteresAdmissibilite', 'territoire',
+                        'adresse', 'telephone', 'courriel', 'siteWeb', 'horaires', 'contacts', 'actif', 'recherche',
+                        'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+          && texteRequis(n.nom, 200)
+          && liste(n.categories, 8) && liste(n.domaines, 5)
+          && texteOpt(n, 'description', 2000) && texteOpt(n, 'criteresAdmissibilite', 2000)
+          && texteOpt(n, 'territoire', 200) && texteOpt(n, 'adresse', 2000)
+          && texteOpt(n, 'telephone', 40) && texteOpt(n, 'courriel', 254)
+          && (!('siteWeb' in n) || (texte(n.siteWeb, 500) && n.siteWeb.matches('^https?://.*')))
+          && texteOpt(n, 'horaires', 2000)
+          && liste(n.contacts, 50)
+          && n.actif is bool
+          && liste(n.recherche, 100);
+      }
+      function redacteur(p) {
+        return superadmin(p) || adminNiv(p, 'assignations', 2) || intervenant(p);
+      }
+      allow read: if estPersonnelMetier(profil());
+      allow create: if redacteur(profil()) && valide(request.resource.data)
+        && auditCreation(request.resource.data);
+      allow update: if redacteur(profil()) && valide(request.resource.data)
+        && auditMaj(resource.data, request.resource.data);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // taches/{id}
+    // =========================================================================
+    match /taches/{id} {
+      // Admin assignations == 1 : uniquement les tâches de ses pôles (ou qu'il a créées).
+      function adminPole(p) {
+        return admin(p) && p.perm.get('assignations', 0) == 1;
+      }
+      function lecture(p, r) {
+        return estPersonnel(p)
+          && (p.uid in r.assigneIds
+              || r.creePar == p.uid
+              || superadmin(p)
+              || adminNiv(p, 'assignations', 2)
+              || (adminPole(p) && r.get('pole', null) in p.poles));
+      }
+      function valide(n) {
+        return cles(n, ['titre', 'description', 'type', 'categorie', 'assigneIds', 'assigneNoms', 'dossierId',
+                        'pole', 'echeance', 'debut', 'lieu', 'consignes', 'statut', 'commentaireAssigne',
+                        'termineLe', 'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+          && texteRequis(n.titre, 200) && texteOpt(n, 'description', 2000)
+          && n.type in ['tache', 'mission_benevole']
+          && enumOpt(n, 'categorie', ['distribution', 'accompagnement', 'atelier', 'administratif', 'autre'])
+          && liste(n.assigneIds, 50) && liste(n.assigneNoms, 50)
+          && (n.get('dossierId', null) == null || texteRequis(n.dossierId, 200))
+          && enumOpt(n, 'pole', domaines())
+          && dateCivileOpt(n, 'echeance') && horodatageOpt(n, 'debut')
+          && texteOpt(n, 'lieu', 200) && texteOpt(n, 'consignes', 2000)
+          && n.statut in ['a_faire', 'en_cours', 'terminee', 'annulee']
+          && texteOpt(n, 'commentaireAssigne', 2000)
+          && (n.get('termineLe', null) == null || n.termineLe is timestamp);
+      }
+      // Périmètre d'un admin de niveau 1 : pôle obligatoire et parmi les siens, aucun lien à un dossier.
+      function perimetrePole(p, n) {
+        return n.get('pole', null) in p.poles && n.get('dossierId', null) == null;
+      }
+      function creation(p, n) {
+        return (superadmin(p) || adminNiv(p, 'assignations', 2) || intervenant(p)
+                || (adminPole(p) && perimetrePole(p, n)))
+          && valide(n)
+          && auditCreation(n)
+          && !('commentaireAssigne' in n) && !('termineLe' in n);
+      }
+      function gestionnaire(p, a, n) {
+        return superadmin(p) || adminNiv(p, 'assignations', 2)
+          || (adminPole(p) && (a.get('pole', null) in p.poles || a.creePar == p.uid) && perimetrePole(p, n))
+          || (intervenant(p) && a.creePar == p.uid);
+      }
+      // L'assigné (bénévole compris) ne touche qu'à l'avancement.
+      function assigne(p, a, n) {
+        let ch = modifies(a, n);
+        return estPersonnel(p)
+          && p.uid in a.assigneIds
+          && ch.hasOnly(['statut', 'commentaireAssigne', 'termineLe', 'modifieLe', 'modifiePar'])
+          && (!ch.hasAny(['termineLe']) || n.get('termineLe', null) == null || n.termineLe == request.time);
+      }
+      function maj(p, a, n) {
+        return valide(n) && auditMaj(a, n) && (gestionnaire(p, a, n) || assigne(p, a, n));
+      }
+      allow read: if lecture(profil(), resource.data);
+      allow create: if creation(profil(), request.resource.data);
+      allow update: if maj(profil(), resource.data, request.resource.data);
+      allow delete: if false;
     }
   }
 }

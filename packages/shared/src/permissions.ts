@@ -319,7 +319,10 @@ export function peut(acteur: Acteur, capacite: Capacite, contexte: ContextePermi
       const note = ctx.note;
       if (role === 'beneficiaire' || role === 'benevole') return false;
       if (note?.confidentialite === 'confidentielle') {
-        if (note.auteurId === uid || note.cercle.includes(uid)) return true;
+        // Le cercle n'ouvre l'accès qu'aux profils cliniques (jamais à l'accueil) — aligné sur les règles Firestore.
+        if (note.auteurId === uid || note.cercle.includes(uid)) {
+          return role === 'intervenant' || (role === 'admin' && p.notes >= 1);
+        }
         return role === 'admin' && p.notes === 3;
       }
       if (role === 'admin') return p.notes >= 1;
@@ -395,10 +398,15 @@ export function peut(acteur: Acteur, capacite: Capacite, contexte: ContextePermi
     // --- Tâches ------------------------------------------------------------
     case 'tache.lire': {
       if (role === 'beneficiaire') return false;
-      if (role === 'admin' && p.assignations >= 1) return true;
+      if (role === 'admin' && p.assignations >= 2) return true;
       const t = ctx.tache;
       if (!t) return true; // chacun voit au moins ses propres tâches
-      return t.assigneIds.includes(uid) || t.creePar === uid;
+      if (t.assigneIds.includes(uid) || t.creePar === uid) return true;
+      // Admin restreint (assignations = 1) : uniquement les tâches de ses pôles — aligné sur les règles Firestore.
+      if (role === 'admin' && p.assignations === 1) {
+        return t.pole != null && (acteur.poles ?? []).includes(t.pole);
+      }
+      return false;
     }
 
     case 'tache.creer': {

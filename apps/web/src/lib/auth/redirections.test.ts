@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  cheminRetourSur,
+  decisionGarde,
+  decisionRacine,
+  destinationApresConnexion,
+  doitVerrouiller,
+  groupeDeChemin,
+  lienConnexion,
+  normaliserChemin,
+} from './redirections';
+
+describe('chemins', () => {
+  it('normalise avec barre finale et sans requête', () => {
+    expect(normaliserChemin('/dossiers')).toBe('/dossiers/');
+    expect(normaliserChemin('/dossiers/fiche/?id=1')).toBe('/dossiers/fiche/');
+    expect(normaliserChemin('')).toBe('/');
+  });
+
+  it('classe les chemins par groupe', () => {
+    expect(groupeDeChemin('/')).toBe('public');
+    expect(groupeDeChemin('/inscription/')).toBe('public');
+    expect(groupeDeChemin('/connexion/second-facteur/')).toBe('connexion');
+    expect(groupeDeChemin('/mot-de-passe-oublie')).toBe('connexion');
+    expect(groupeDeChemin('/securite/activer-2fa/')).toBe('activation2fa');
+    expect(groupeDeChemin('/portail/plan/')).toBe('portail');
+    expect(groupeDeChemin('/admin/audit/')).toBe('personnel');
+  });
+});
+
+describe('cheminRetourSur (redirections ouvertes)', () => {
+  it('accepte un chemin interne avec sa requête', () => {
+    expect(cheminRetourSur('/dossiers/fiche/?id=abc&onglet=notes')).toBe('/dossiers/fiche/?id=abc&onglet=notes');
+    expect(cheminRetourSur(encodeURIComponent('/agenda/'))).toBe('/agenda/');
+  });
+
+  it.each([
+    ['https://exemple.com/'],
+    ['//exemple.com'],
+    ['/\\exemple.com'],
+    ['javascript:alert(1)'],
+    ['/connexion/'],
+    ['/securite/activer-2fa/'],
+    ['%E0%A4%A'],
+    [''],
+    [null],
+  ])('refuse %s', (v) => {
+    expect(cheminRetourSur(v)).toBeNull();
+  });
+});
+
+describe('destinationApresConnexion', () => {
+  it('redirige selon le rôle par défaut', () => {
+    expect(destinationApresConnexion('intervenant')).toBe('/tableau-de-bord/');
+    expect(destinationApresConnexion('admin')).toBe('/tableau-de-bord/');
+    expect(destinationApresConnexion('benevole')).toBe('/missions/');
+    expect(destinationApresConnexion('beneficiaire')).toBe('/portail/');
+  });
+
+  it('respecte un retour cohérent avec le rôle uniquement', () => {
+    expect(destinationApresConnexion('intervenant', '/dossiers/fiche/?id=1')).toBe('/dossiers/fiche/?id=1');
+    expect(destinationApresConnexion('beneficiaire', '/dossiers/')).toBe('/portail/');
+    expect(destinationApresConnexion('beneficiaire', '/portail/messages/')).toBe('/portail/messages/');
+    expect(destinationApresConnexion('accueil', '/portail/')).toBe('/tableau-de-bord/');
+    expect(destinationApresConnexion('intervenant', 'https://pirate.example/')).toBe('/tableau-de-bord/');
+  });
+
+  it('construit le lien de connexion avec retour et motif', () => {
+    expect(lienConnexion('/agenda/')).toBe('/connexion/?retour=%2Fagenda%2F');
+    expect(lienConnexion('/', 'inactivite')).toBe('/connexion/?motif=inactivite');
+    expect(lienConnexion()).toBe('/connexion/');
+  });
+});
+
+describe('decisionGarde', () => {
+  const base = { chemin: '/dossiers/fiche/?id=1' };
+
+  it('attend pendant le chargement et la synchronisation des droits', () => {
+    expect(decisionGarde({ ...base, statut: 'chargement', role: null, groupe: 'personnel' })).toEqual({
+      type: 'attendre',
+      motif: 'chargement',
+    });
+    expect(decisionGarde({ ...base, statut: 'synchronisation_droits', role: 'intervenant', groupe: 'personnel' }).type).toBe(
+      'attendre',
+    );
+  });
+
+  it('renvoie à la connexion en conservant la page demandée', () => {
+    expect(decisionGarde({ ...base, statut: 'deconnecte', role: null, groupe: 'personnel' })).toEqual({
+      type: 'rediriger',
+      vers: '/connexion/?retour=%2Fdossiers%2Ffiche%2F%3Fid%3D1',
+    });
+  });
+
+  it('impose le second facteur et son activation', () => {
+    expect(decisionGarde({ ...base, statut: 'second_facteur_requis', role: null, groupe: 'personnel' })).toEqual({
+      type: 'rediriger',
+      vers: '/connexion/second-facteur/',
+    });
+    expect(decisionGarde({ ...base, statut: 'inscription_2fa_requise', role: null, groupe: 'portail' })).toEqual({
+      type: 'rediriger',
+      vers: '/securite/activer-2fa/',
+    });
+    expect(decisionGarde({ ...base, statut: 'inscription_2fa_requise', role: null, groupe: 'activation2fa' }).type).toBe(
+      'autoriser',
+    );
+    expect(decisionGarde({ ...base, statut: 'pret', role: 'intervenant', groupe: 'activation2fa' })).toEqual({
+      type: 'rediriger',
+      vers: '/tableau-de-bord/',
+    });
+  });
+
+  it('bloque les comptes inactifs ou sans profil', () => {
+    expect(decisionGarde({ ...base, statut: 'compte_inactif', role: 'intervenant', groupe: 'personnel' })).toEqual({
+      type: 'bloquer',
+      motif: 'compte_inactif',
+    });
+  });
+
+  it('cloisonne personnel et portail', () => {
+    expect(decisionGarde({ ...base, statut: 'pret', role: 'intervenant', groupe: 'personnel' }).type).toBe('autoriser');
+    expect(decisionGarde({ ...base, statut: 'pret', role: 'beneficiaire', groupe: 'personnel' })).toEqual({
+      type: 'rediriger',
+      vers: '/portail/',
+    });
+    expect(decisionGarde({ ...base, statut: 'pret', role: 'benevole', groupe: 'portail' })).toEqual({
+      type: 'rediriger',
+      vers: '/missions/',
+    });
+  });
+
+  it('quitte les pages de connexion une fois la session prête (retour sûr uniquement)', () => {
+    expect(
+      decisionGarde({ statut: 'pret', role: 'intervenant', groupe: 'connexion', chemin: '/connexion/?retour=%2Fagenda%2F' }),
+    ).toEqual({ type: 'rediriger', vers: '/agenda/' });
+    expect(
+      decisionGarde({ statut: 'pret', role: 'intervenant', groupe: 'connexion', chemin: '/connexion/?retour=//pirate.example' }),
+    ).toEqual({ type: 'rediriger', vers: '/tableau-de-bord/' });
+    expect(decisionGarde({ statut: 'deconnecte', role: null, groupe: 'connexion', chemin: '/connexion/' }).type).toBe(
+      'autoriser',
+    );
+  });
+
+  it('laisse toujours passer les pages publiques', () => {
+    expect(decisionGarde({ statut: 'deconnecte', role: null, groupe: 'public', chemin: '/inscription/' }).type).toBe(
+      'autoriser',
+    );
+  });
+});
+
+describe('decisionRacine', () => {
+  it('oriente selon la session', () => {
+    expect(decisionRacine('deconnecte', null)).toEqual({ type: 'rediriger', vers: '/connexion/' });
+    expect(decisionRacine('pret', 'benevole')).toEqual({ type: 'rediriger', vers: '/missions/' });
+    expect(decisionRacine('chargement', null)).toEqual({ type: 'attendre', motif: 'chargement' });
+    expect(decisionRacine('profil_absent', null)).toEqual({ type: 'bloquer', motif: 'profil_absent' });
+  });
+});
+
+describe('doitVerrouiller', () => {
+  const t0 = 1_000_000;
+  it('verrouille après le délai, en ligne seulement', () => {
+    const entree = { derniereActivite: t0, maintenant: t0 + 30 * 60_000, delaiMinutes: 30 };
+    expect(doitVerrouiller({ ...entree, enLigne: true })).toBe(true);
+    expect(doitVerrouiller({ ...entree, enLigne: false })).toBe(false);
+    expect(doitVerrouiller({ ...entree, maintenant: t0 + 29 * 60_000, enLigne: true })).toBe(false);
+    expect(doitVerrouiller({ ...entree, delaiMinutes: 0, enLigne: true })).toBe(false);
+  });
+});

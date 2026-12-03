@@ -16,6 +16,7 @@ export function EnregistrementServiceWorker() {
     const wb = new Workbox('/sw.js', { scope: '/' });
     wb.addEventListener('waiting', () => {
       toast('Une nouvelle version de Diane est disponible.', {
+        id: 'mise-a-jour-sw',
         duration: Infinity,
         action: {
           label: 'Mettre à jour',

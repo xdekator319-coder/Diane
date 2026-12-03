@@ -1,0 +1,215 @@
+/**
+ * Logique PURE de garde et de redirection (testée sans réseau).
+ * Les composants `GardeRoute` et les pages publiques ne font qu'appliquer ces décisions.
+ */
+import { estPersonnel, type Role } from '@diane/shared';
+
+/** États de session exposés par `useAuth()`. */
+export type StatutAuth =
+  | 'chargement'
+  | 'deconnecte'
+  | 'second_facteur_requis'
+  | 'inscription_2fa_requise'
+  /** Claim `role` et document `utilisateurs/{uid}` divergent : jeton en cours de rafraîchissement. */
+  | 'synchronisation_droits'
+  | 'pret'
+  | 'compte_inactif'
+  | 'profil_absent';
+
+/** Groupes de routes (docs/ARCHITECTURE.md §6). */
+export type GroupeRoute = 'connexion' | 'activation2fa' | 'personnel' | 'portail' | 'public';
+
+export const CHEMINS = {
+  accueil: '/',
+  connexion: '/connexion/',
+  secondFacteur: '/connexion/second-facteur/',
+  motDePasseOublie: '/mot-de-passe-oublie/',
+  inscription: '/inscription/',
+  activer2fa: '/securite/activer-2fa/',
+  tableauDeBord: '/tableau-de-bord/',
+  missions: '/missions/',
+  portail: '/portail/',
+} as const;
+
+/** Motifs d'arrivée sur la page de connexion (`?motif=`). */
+export const MOTIFS_CONNEXION = {
+  inactivite: 'Vous avez été déconnecté·e après une période d’inactivité. Reconnectez-vous pour continuer.',
+  'reconnexion-2fa':
+    'La validation en deux étapes est activée sur votre compte. Reconnectez-vous en utilisant votre code.',
+  session: 'Votre session a expiré. Veuillez vous reconnecter.',
+  deconnexion: 'Vous êtes déconnecté·e.',
+} as const;
+export type MotifConnexion = keyof typeof MOTIFS_CONNEXION;
+
+/** Normalise un chemin : sans paramètres, avec barre finale (sauf la racine). */
+export function normaliserChemin(chemin: string): string {
+  const sansRequete = chemin.split(/[?#]/)[0] || '/';
+  if (sansRequete === '/') return '/';
+  return sansRequete.endsWith('/') ? sansRequete : `${sansRequete}/`;
+}
+
+/** Vrai si `chemin` est égal à `prefixe` ou en est un sous-chemin (`/admin/` ⊃ `/admin/audit/`). */
+export function cheminSous(chemin: string, prefixe: string): boolean {
+  const c = normaliserChemin(chemin);
+  const p = normaliserChemin(prefixe);
+  return p === '/' ? c === '/' : c === p || c.startsWith(p);
+}
+
+/** Groupe de route d'un chemin. */
+export function groupeDeChemin(chemin: string): GroupeRoute {
+  const c = normaliserChemin(chemin);
+  if (c === '/' || cheminSous(c, CHEMINS.inscription)) return 'public';
+  if (cheminSous(c, CHEMINS.connexion) || cheminSous(c, CHEMINS.motDePasseOublie)) return 'connexion';
+  if (cheminSous(c, CHEMINS.activer2fa)) return 'activation2fa';
+  if (cheminSous(c, CHEMINS.portail)) return 'portail';
+  return 'personnel';
+}
+
+/** Page d'accueil d'un rôle après connexion. */
+export function destinationParDefaut(role: Role): string {
+  if (role === 'beneficiaire') return CHEMINS.portail;
+  if (role === 'benevole') return CHEMINS.missions;
+  return CHEMINS.tableauDeBord;
+}
+
+/**
+ * Valide un paramètre `?retour=` (protection contre les redirections ouvertes) :
+ * chemin interne absolu uniquement (`/…`, jamais `//…` ni `/\…`), hors pages de connexion.
+ */
+export function cheminRetourSur(retour: string | null | undefined): string | null {
+  if (!retour) return null;
+  let r: string;
+  try {
+    r = decodeURIComponent(retour);
+  } catch {
+    return null;
+  }
+  if (!r.startsWith('/') || r.startsWith('//') || r.startsWith('/\\')) return null;
+  if (/[\u0000-\u001f]/.test(r)) return null;
+  const groupe = groupeDeChemin(r);
+  if (groupe === 'connexion' || groupe === 'activation2fa') return null;
+  return r;
+}
+
+/** Destination après connexion : `retour` s'il est sûr ET cohérent avec le rôle, sinon l'accueil du rôle. */
+export function destinationApresConnexion(role: Role, retour?: string | null): string {
+  const sur = cheminRetourSur(retour);
+  if (sur) {
+    const groupe = groupeDeChemin(sur);
+    if (groupe === 'personnel' && estPersonnel(role)) return sur;
+    if (groupe === 'portail' && role === 'beneficiaire') return sur;
+  }
+  return destinationParDefaut(role);
+}
+
+/** Lien vers la connexion qui ramène ensuite à `chemin`. */
+export function lienConnexion(chemin?: string, motif?: MotifConnexion): string {
+  const params = new URLSearchParams();
+  const sur = cheminRetourSur(chemin);
+  if (sur && sur !== '/') params.set('retour', sur);
+  if (motif) params.set('motif', motif);
+  const qs = params.toString();
+  return qs ? `${CHEMINS.connexion}?${qs}` : CHEMINS.connexion;
+}
+
+export type DecisionGarde =
+  | { type: 'autoriser' }
+  | { type: 'attendre'; motif: 'chargement' | 'synchronisation_droits' }
+  | { type: 'rediriger'; vers: string }
+  | { type: 'bloquer'; motif: 'compte_inactif' | 'profil_absent' };
+
+export interface EntreeGarde {
+  statut: StatutAuth;
+  /** Rôle du profil (connu seulement si le profil est chargé). */
+  role: Role | null;
+  groupe: GroupeRoute;
+  /** Chemin courant complet (avec requête) pour le retour après connexion. */
+  chemin: string;
+}
+
+/** Décide de l'affichage d'un groupe de routes selon l'état de session. */
+export function decisionGarde({ statut, role, groupe, chemin }: EntreeGarde): DecisionGarde {
+  if (groupe === 'public') return { type: 'autoriser' };
+
+  if (groupe === 'connexion') {
+    if (statut === 'pret' && role) {
+      const retour = new URLSearchParams(chemin.split('?')[1] ?? '').get('retour');
+      return { type: 'rediriger', vers: destinationApresConnexion(role, retour) };
+    }
+    if (statut === 'inscription_2fa_requise') return { type: 'rediriger', vers: CHEMINS.activer2fa };
+    return { type: 'autoriser' };
+  }
+
+  if (groupe === 'activation2fa') {
+    switch (statut) {
+      case 'inscription_2fa_requise':
+        return { type: 'autoriser' };
+      case 'chargement':
+      case 'synchronisation_droits':
+        return { type: 'attendre', motif: statut };
+      case 'deconnecte':
+        return { type: 'rediriger', vers: lienConnexion(CHEMINS.activer2fa) };
+      case 'second_facteur_requis':
+        return { type: 'rediriger', vers: CHEMINS.secondFacteur };
+      case 'pret':
+        return { type: 'rediriger', vers: role ? destinationParDefaut(role) : CHEMINS.accueil };
+      default:
+        return { type: 'bloquer', motif: statut };
+    }
+  }
+
+  // Groupes protégés : personnel, portail.
+  switch (statut) {
+    case 'chargement':
+    case 'synchronisation_droits':
+      return { type: 'attendre', motif: statut };
+    case 'deconnecte':
+      return { type: 'rediriger', vers: lienConnexion(chemin) };
+    case 'second_facteur_requis':
+      return { type: 'rediriger', vers: CHEMINS.secondFacteur };
+    case 'inscription_2fa_requise':
+      return { type: 'rediriger', vers: CHEMINS.activer2fa };
+    case 'compte_inactif':
+    case 'profil_absent':
+      return { type: 'bloquer', motif: statut };
+    case 'pret':
+      break;
+  }
+  if (!role) return { type: 'attendre', motif: 'chargement' };
+  if (groupe === 'personnel' && !estPersonnel(role)) return { type: 'rediriger', vers: CHEMINS.portail };
+  if (groupe === 'portail' && role !== 'beneficiaire') return { type: 'rediriger', vers: destinationParDefaut(role) };
+  return { type: 'autoriser' };
+}
+
+/** Décision de la page racine `/`. */
+export function decisionRacine(statut: StatutAuth, role: Role | null): DecisionGarde {
+  switch (statut) {
+    case 'pret':
+      return role ? { type: 'rediriger', vers: destinationParDefaut(role) } : { type: 'attendre', motif: 'chargement' };
+    case 'deconnecte':
+      return { type: 'rediriger', vers: CHEMINS.connexion };
+    case 'second_facteur_requis':
+      return { type: 'rediriger', vers: CHEMINS.secondFacteur };
+    case 'inscription_2fa_requise':
+      return { type: 'rediriger', vers: CHEMINS.activer2fa };
+    case 'compte_inactif':
+    case 'profil_absent':
+      return { type: 'bloquer', motif: statut };
+    default:
+      return { type: 'attendre', motif: statut };
+  }
+}
+
+/** Le verrouillage pour inactivité doit-il déconnecter maintenant ? (voir `VerrouillageInactivite`) */
+export function doitVerrouiller(entree: {
+  derniereActivite: number;
+  maintenant: number;
+  delaiMinutes: number;
+  enLigne: boolean;
+}): boolean {
+  // Hors-ligne : JAMAIS de déconnexion. Sur le terrain, la reconnexion (mot de passe + 2FA) exige le
+  // réseau : déconnecter rendrait les dossiers pré-chargés inaccessibles jusqu'au retour en zone couverte.
+  if (!entree.enLigne) return false;
+  if (!(entree.delaiMinutes > 0)) return false;
+  return entree.maintenant - entree.derniereActivite >= entree.delaiMinutes * 60_000;
+}

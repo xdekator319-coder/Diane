@@ -246,6 +246,11 @@ export const reponseEffacerDossierSchema = z.object({
   ok: z.literal(true),
   documentsSupprimes: z.number().int().nonnegative(),
   fichiersSupprimes: z.number().int().nonnegative(),
+  /**
+   * `false` si le dossier est trop volumineux pour être effacé en un seul appel (limites du Worker) :
+   * le client rappelle la route avec le même corps jusqu'à obtenir `true`.
+   */
+  termine: z.boolean().default(true),
 });
 
 /** GET /api/admin/dossiers/:id/export — export complet (droit d'accès). */
@@ -286,7 +291,11 @@ export const requeteInscriptionSchema = z.object({
   piege: z.string().max(0).optional(),
 });
 export type RequeteInscription = z.infer<typeof requeteInscriptionSchema>;
-export const reponseInscriptionSchema = z.object({ uid: uidSchema });
+/**
+ * Réponse NEUTRE : identique que l'adresse soit déjà utilisée ou non (pas d'énumération des comptes).
+ * Le client se connecte ensuite avec l'adresse et le mot de passe saisis.
+ */
+export const reponseInscriptionSchema = z.object({ ok: z.literal(true) });
 
 /** Besoin exprimé par la personne pour un domaine d'évaluation. */
 export const besoinExprimeSchema = z.object({

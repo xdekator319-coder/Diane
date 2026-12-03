@@ -709,6 +709,8 @@ export const notificationSaisieSchema = z.object({
   dossierId: idDocumentSchema.optional(),
 });
 export const notificationSchema = notificationSaisieSchema.extend({
+  /** Auteur de la notification (obligatoire pour toute création côté client ; absent si émise par l'API). */
+  emetteurId: uidSchema.optional(),
   lu: z.boolean(),
   creeLe: horodatageSchema,
 });
