@@ -117,11 +117,16 @@ export default function NotificationsPage() {
   const [lecture, setLecture] = useState<FiltreLecture>('toutes');
   // S-06 : émetteur affiché (nom du membre ; « Système » pour les notifications de l'API).
   const { parUid } = useMembresEquipe();
-  const emetteur = (id: string | undefined) =>
-    libelleEmetteur(id, uid, (u) => {
-      const m = parUid.get(u);
-      return m ? nomMembre(m) : null;
-    });
+  const emetteur = (id: string | undefined, typeNotification?: TypeNotification) =>
+    libelleEmetteur(
+      id,
+      uid,
+      (u) => {
+        const m = parUid.get(u);
+        return m ? nomMembre(m) : null;
+      },
+      typeNotification,
+    );
 
   // Contrat de requêtes : filtre `destinataireId == uid` obligatoire.
   const requete = useMemo(
@@ -268,7 +273,7 @@ export default function NotificationsPage() {
             <ElementNotification
               key={n.id}
               notification={n}
-              emetteur={emetteur(n.emetteurId)}
+              emetteur={emetteur(n.emetteurId, n.type)}
               surSupprimer={() => void demanderSuppression(n)}
             />
           ))}

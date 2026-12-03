@@ -36,6 +36,8 @@ describe('libelleEmetteur', () => {
     expect(libelleEmetteur('moi', 'moi', nomDe)).toBe('Vous');
     expect(libelleEmetteur('m1', 'moi', nomDe)).toBe('Léa Roy');
     expect(libelleEmetteur('x', 'moi', nomDe)).toBe('Compte hors équipe');
+    expect(libelleEmetteur('x', 'moi', nomDe, 'message')).toBe('Personne accompagnée (portail)');
+    expect(libelleEmetteur('m1', 'moi', nomDe, 'message')).toBe('Léa Roy');
   });
 });
 

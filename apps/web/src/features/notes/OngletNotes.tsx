@@ -75,7 +75,9 @@ export function OngletNotes({
   const [filtres, setFiltres] = useState<FiltresNotes>(FILTRES_VIDES);
   const [edition, setEdition] = useState<Edition | null>(null);
 
-  const peutEcrire = peut('note.ecrire', { dossier: contexteDossier });
+  // Dossier clos, archivé ou refusé : lecture seule (les règles refusent toute écriture).
+  const fige = dossier.statut === 'clos' || dossier.statut === 'archive' || dossier.statut === 'refuse';
+  const peutEcrire = !fige && peut('note.ecrire', { dossier: contexteDossier });
   const filtrees = useMemo(() => filtrerNotes(notes, filtres), [notes, filtres]);
   const groupes = useMemo(() => grouperParJour(filtrees), [filtrees]);
   const auteurs = useMemo(() => auteursDesNotes(notes), [notes]);

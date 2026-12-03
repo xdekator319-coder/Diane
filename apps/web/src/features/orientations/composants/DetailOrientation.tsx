@@ -89,9 +89,12 @@ function Contenu({
   const idRetour = useId();
 
   if (!acteur) return null;
-  const ecriture = peut('orientation.ecrire', {
-    dossier: { equipeIds: dossier.equipeIds, beneficiaireUid: dossier.beneficiaireUid },
-  });
+  const fige = dossier.statut === 'clos' || dossier.statut === 'archive' || dossier.statut === 'refuse';
+  const ecriture =
+    !fige &&
+    peut('orientation.ecrire', {
+      dossier: { equipeIds: dossier.equipeIds, beneficiaireUid: dossier.beneficiaireUid },
+    });
   const suivants = statutsSuivants(orientation.statut);
   const p = partenaire.donnees;
 

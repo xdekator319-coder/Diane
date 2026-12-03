@@ -58,7 +58,12 @@ export function EspaceMessages({ actionsSupplementaires }: { actionsSupplementai
           dossier={dossier.donnees}
           cote="beneficiaire"
           messagerieActive={modules.messagerie.actif}
-          peutEcrire={peut('message.ecrire', { dossier: dossier.donnees })}
+          peutEcrire={
+            dossier.donnees.statut !== 'clos' &&
+            dossier.donnees.statut !== 'archive' &&
+            dossier.donnees.statut !== 'refuse' &&
+            peut('message.ecrire', { dossier: dossier.donnees })
+          }
           avantSaisie={<RappelUrgence />}
           actionsSupplementaires={actionsSupplementaires}
         />

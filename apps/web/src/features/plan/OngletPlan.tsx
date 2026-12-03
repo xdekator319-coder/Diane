@@ -93,7 +93,9 @@ export function OngletPlan({
   const idTitre = useId();
   const contexteDossier = { equipeIds: dossier.equipeIds, beneficiaireUid: dossier.beneficiaireUid };
   const peutLire = peut('plan.lire', { dossier: contexteDossier });
-  const peutEcrire = peut('plan.ecrire', { dossier: contexteDossier });
+  // Dossier clos, archivé ou refusé : lecture seule (les règles refusent toute écriture).
+  const fige = dossier.statut === 'clos' || dossier.statut === 'archive' || dossier.statut === 'refuse';
+  const peutEcrire = !fige && peut('plan.ecrire', { dossier: contexteDossier });
 
   const requeteObjectifs = useMemo(
     () => (peutLire ? query(refs.objectifs(dossier.id), orderBy('ordre')) : null),

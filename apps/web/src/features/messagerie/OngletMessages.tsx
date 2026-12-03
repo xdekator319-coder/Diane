@@ -58,7 +58,13 @@ export function OngletMessages({
         dossier={dossier}
         cote="personnel"
         messagerieActive={messagerieActive}
-        peutEcrire={peut('message.ecrire', { dossier })}
+        // Dossier clos, archivé ou refusé : aucun nouveau message (règles Q-20).
+        peutEcrire={
+          dossier.statut !== 'clos' &&
+          dossier.statut !== 'archive' &&
+          dossier.statut !== 'refuse' &&
+          peut('message.ecrire', { dossier })
+        }
         actionsSupplementaires={actionsSupplementaires}
       />
     </div>

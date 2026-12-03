@@ -30,7 +30,9 @@ export function OngletOrientations({ dossier, actionsFicheLiaison }: OngletOrien
   const { acteur, peut } = useAuth();
   const contexte = { dossier: { equipeIds: dossier.equipeIds, beneficiaireUid: dossier.beneficiaireUid } };
   const lecture = peut('orientation.lire', contexte);
-  const ecriture = peut('orientation.ecrire', contexte);
+  // Dossier clos, archivé ou refusé : lecture seule (les règles refusent toute écriture).
+  const fige = dossier.statut === 'clos' || dossier.statut === 'archive' || dossier.statut === 'refuse';
+  const ecriture = !fige && peut('orientation.ecrire', contexte);
   const { donnees, chargement, erreur, accesRefuse } = useOrientations(dossier.id, lecture);
   const { enCours, terminees } = useMemo(() => classerOrientations(donnees), [donnees]);
   const [idOuvert, setIdOuvert] = useState<string | null>(null);

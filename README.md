@@ -17,6 +17,7 @@ hors du Canada (détail dans [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md)).
 | [`docs/SECURITE.md`](docs/SECURITE.md) | Modèle de menaces, mesures, **limites connues**, consignes d'exploitation, incidents |
 | [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md) | Sous-traitants et lieux de traitement, registre, conservation, droits, gabarit d'EFVP (Loi 25 / LPRPDE) |
 | [`docs/audits/AUDIT-QUALITE.md`](docs/audits/AUDIT-QUALITE.md), [`docs/audits/AUDIT-SECURITE.md`](docs/audits/AUDIT-SECURITE.md) | Audits indépendants (décembre 2026) |
+| [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md), [`docs/audits/RECETTE.md`](docs/audits/RECETTE.md) | État de chaque constat après correctifs ; essais dans le navigateur |
 | [`firebase/README.md`](firebase/README.md) | Règles de sécurité Firestore et leurs tests |
 | [`SECURITY.md`](SECURITY.md) | Signaler une vulnérabilité (en privé) |
 
@@ -40,16 +41,18 @@ hors du Canada (détail dans [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md)).
 
 ## État du projet
 
-- **Vérifié** : lint, types et formatage sans erreur ; plus de 800 tests unitaires (partagé, API, web) et plus de
-  180 tests des règles Firestore sur émulateur, en CI ; application déployée et parcours principaux essayés ;
-  deux audits indépendants (qualité, sécurité) ; aller-retour sauvegarde → restauration vérifié sur émulateur.
-- **Pas encore prêt pour des données réelles** sans travail préalable : les audits concluent « prêt pour une
-  démonstration, pas encore pour l'exploitation ». Les correctifs de la vague 6 sont appliqués par lots ; vérifier
-  dans l'historique du dépôt quels constats sont corrigés dans la version que vous déployez, et considérer les
-  autres comme ouverts.
-- **Non vérifié** : paramètres de console Firebase et Cloudflare (S-33), tenue de la tâche quotidienne dans la
-  limite de CPU du palier gratuit (Q-12), consommation réelle des quotas avec un volume de production (Q-01),
-  accessibilité au lecteur d'écran en conditions réelles, parcours de bout en bout automatisés (absents).
+- **Vérifié** : lint, types et formatage sans erreur ; plus de 880 tests unitaires (partagé, API, web) et près de
+  350 tests des règles Firestore sur émulateur, en CI ; application déployée ; parcours principaux essayés dans un
+  navigateur sur émulateurs ([`docs/audits/RECETTE.md`](docs/audits/RECETTE.md)) ; deux audits indépendants (qualité,
+  sécurité) ; aller-retour sauvegarde → restauration vérifié sur émulateur.
+- **Pas encore prêt pour des données réelles** sans travail préalable : les audits concluaient « prêt pour une
+  démonstration, pas encore pour l'exploitation ». La plupart des constats sont corrigés, certains en partie ; le
+  détail est tenu dans [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md). Aucun audit n'a été rejoué sur la version
+  corrigée.
+- **Non vérifié** : connexion réelle et second facteur en production, envoi réel des courriels, service worker et
+  mode hors ligne dans un navigateur ordinaire, tenue des tâches planifiées dans la limite de CPU du palier gratuit
+  (Q-12), consommation des quotas avec un volume de production (Q-01), accessibilité au lecteur d'écran, parcours
+  de bout en bout automatisés (absents).
 - **À la charge de l'organisme** : EFVP et ententes avec les fournisseurs, politique de conservation,
   sauvegardes hebdomadaires hors ligne, appareils chiffrés, liste de contrôle de mise en production
   ([`docs/DEPLOIEMENT.md` § 10](docs/DEPLOIEMENT.md#10-liste-de-contrôle-de-mise-en-production)).

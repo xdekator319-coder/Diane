@@ -137,7 +137,7 @@ export function FormulaireNouveauDossier({ modeInitial }: { modeInitial: ModeSai
     }
   }, [etape]);
 
-  const creer = (v: Sortie, justification?: string) => {
+  const creer = async (v: Sortie, justification?: string) => {
     const numero = genererNumeroDossier();
     const donnees = construireDossier(v, { numero, uid: acteur.uid, role: acteur.role, mode });
     const parts = [complet ? 'Ouverture complète.' : 'Saisie rapide.'];
@@ -149,9 +149,17 @@ export function FormulaireNouveauDossier({ modeInitial }: { modeInitial: ModeSai
         ),
       );
     }
-    const id = enregistrerNouveauDossier(donnees, acteur.uid, parts.join(' '));
-    if (estEnLigne()) toast.success(`Dossier ${numero} créé.`);
-    else
+    const { id, confirmation } = enregistrerNouveauDossier(donnees, acteur.uid, parts.join(' '));
+    if (estEnLigne()) {
+      // En ligne : attendre (brièvement) que le serveur ait le dossier, sinon les sous-collections de la
+      // fiche sont écoutées avant que les règles puissent lire le dossier (refus « accès » transitoires).
+      const delai = new Promise<'delai'>((r) => setTimeout(() => r('delai'), 5000));
+      const issue = await Promise.race([confirmation.then(() => 'ok' as const), delai]).catch(
+        () => 'refus' as const,
+      );
+      if (issue === 'refus') return; // message d'erreur déjà affiché par validerLot
+      toast.success(`Dossier ${numero} créé.`);
+    } else
       toast.success(`Dossier ${numero} enregistré sur cet appareil`, {
         description: 'En attente de synchronisation.',
       });
@@ -186,7 +194,7 @@ export function FormulaireNouveauDossier({ modeInitial }: { modeInitial: ModeSai
         });
         if (!ok) return;
       }
-      creer(v);
+      await creer(v);
     } finally {
       setEnCours(false);
     }
@@ -352,7 +360,7 @@ export function FormulaireNouveauDossier({ modeInitial }: { modeInitial: ModeSai
         }}
         onCreerQuandMeme={(justification) => {
           const v = enAttente.current;
-          if (v) creer(v, justification);
+          if (v) void creer(v, justification);
           enAttente.current = null;
           setVerification(null);
         }}

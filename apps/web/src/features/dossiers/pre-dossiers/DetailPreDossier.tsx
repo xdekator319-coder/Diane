@@ -49,6 +49,8 @@ export function DetailPreDossier({
 
   const ctx = contextePreDossier(dossier);
   const peutValider = peut('dossier.piloter', ctx);
+  // S-01 c : la fusion modifie le dossier cible → pilotage complet requis (l'API refuse sinon, ex. accueil).
+  const peutFusionner = peutValider && peut('dossier.piloter', { ...ctx, pilotage: 'statut' });
   const nom = nomComplet(dossier.identite);
 
   const fusionner = async (cible: { id: string; numero: string }) => {
@@ -135,16 +137,18 @@ export function DetailPreDossier({
               <CheckIcon aria-hidden data-icon="inline-start" />
               Valider
             </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              className={CLASSE_BOUTON}
-              onClick={() => setRecherche(true)}
-              disabled={!!fusion || !enLigne}
-            >
-              <SearchIcon aria-hidden data-icon="inline-start" />
-              Fusionner avec un dossier…
-            </Button>
+            {peutFusionner && (
+              <Button
+                type="button"
+                variant="secondary"
+                className={CLASSE_BOUTON}
+                onClick={() => setRecherche(true)}
+                disabled={!!fusion || !enLigne}
+              >
+                <SearchIcon aria-hidden data-icon="inline-start" />
+                Fusionner avec un dossier…
+              </Button>
+            )}
             <Button
               type="button"
               variant="destructive"
@@ -161,8 +165,13 @@ export function DetailPreDossier({
             Votre profil permet de consulter cette demande, sans la traiter.
           </p>
         )}
-        {peutValider && !enLigne && (
+        {peutFusionner && !enLigne && (
           <p className="text-muted-foreground text-sm">La fusion nécessite une connexion Internet.</p>
+        )}
+        {peutValider && !peutFusionner && (
+          <p className="text-muted-foreground text-sm">
+            La fusion avec un dossier existant est réservée à l’administration : signalez-lui le doublon.
+          </p>
         )}
         {fusion && (
           <p className="flex items-center gap-2 text-sm" role="status" aria-live="polite">
@@ -181,7 +190,7 @@ export function DetailPreDossier({
         <SectionPieces dossier={dossier} />
         <SectionDoublons
           dossier={dossier}
-          fusionPossible={peutValider && enLigne && !fusion}
+          fusionPossible={peutFusionner && enLigne && !fusion}
           onFusionner={(c) => void fusionner(c)}
         />
       </div>

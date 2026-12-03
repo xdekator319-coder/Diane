@@ -45,7 +45,8 @@ export default function AgendaPage() {
     <>
       {enTete}
       <Tabs defaultValue="calendrier" className="gap-4">
-        <TabsList className="h-11 md:h-8">
+        {/* Mobile : les trois onglets dépassent 343 px → défilement horizontal de la liste, pas de la page. */}
+        <TabsList className="h-11 max-w-full justify-start overflow-x-auto md:h-8">
           <TabsTrigger value="calendrier" className="px-3">
             <CalendarDaysIcon aria-hidden />
             Calendrier

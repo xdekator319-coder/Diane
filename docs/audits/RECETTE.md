@@ -1,0 +1,98 @@
+# Diane — Recette fonctionnelle
+
+> Recette du 3 décembre 2026, après le commit « Correctifs des audits : règles Firestore, API, web » (5ea6b4b).
+> Tous les essais ont été faits dans un navigateur, sur des comptes et des données de démonstration.
+
+## Environnement
+
+| Élément | Valeur |
+| :-- | :-- |
+| Application | `http://localhost:8787` : `wrangler dev` sert `apps/web/out` et `/api/*` |
+| Build web | Export statique Next.js construit avec `NEXT_PUBLIC_UTILISER_EMULATEURS=1` |
+| Émulateurs Firebase | Auth `127.0.0.1:9099`, Firestore `127.0.0.1:8080`, projet `diane-dossiers-sociaux` |
+| Courriels | Liens lus dans l'émulateur Auth (`/emulator/v1/projects/…/oobCodes`) ; aucun envoi réel |
+| Double authentification | Désactivée dans l'émulateur |
+| Comptes | `superadmin@`, `admin@`, `intervenant@`, `accueil@`, `benevole@`, `beneficiaire@exemple.test`. Comptes créés pendant la recette : `nouveau-1@` et `nouveau-2@exemple.test` |
+| Affichages | Bureau 1366 × 768 ; mobile 375 × 812 pour les pages principales |
+
+Règles Firestore et index : **non modifiés** pendant la recette.
+
+## Résultats par parcours
+
+Légende : **conforme** ; **corrigé** (défaut trouvé puis corrigé pendant la recette, puis vérifié de nouveau) ; **défaut ouvert** ; **non vérifiable** (en local).
+
+| Parcours | Rôle | Étapes essayées | Résultat |
+| :-- | :-- | :-- | :-- |
+| Connexion, échec de connexion, déconnexion | tous | Mauvais mot de passe (message correct), connexion, redirection vers l'espace du rôle, déconnexion vers `/connexion/?motif=deconnexion` | conforme |
+| Liste des dossiers | intervenant | Recherche, ouverture d'une ligne au clavier (focus visible, Entrée) | corrigé : la colonne « Domaines » débordait à 1366 px |
+| Saisie rapide et création complète | intervenant, admin | Saisie rapide (D-261203-MCHJ), création complète (D-261203-UAV6), plafond de 3 membres dans l'équipe initiale (D-261203-QVRZ) | corrigé : après la création, la fiche affichait « Vous n'avez pas accès à ces données » jusqu'au rechargement. Les sous-collections étaient lues avant la confirmation du serveur |
+| Fiche de dossier | intervenant | Note normale et note confidentielle, objectif et étape du plan, envoi de pièce puis validation, consentement verbal et par signature, évaluation, foyer, équipe (ajout, changement de référent, retrait), clôture, réouverture, nouvelle clôture | conforme |
+| Dossier clos | intervenant | Écriture dans Notes, Plan, Documents, Orientations, Messages | corrigé : les boutons d'écriture restaient proposés ; « Note enregistrée » s'affichait, puis le refus des règles. Les boutons sont maintenant masqués, côté personnel comme côté portail |
+| Agenda | intervenant, accueil | Rendez-vous créé, modifié, annulé (salle obligatoire) ; vue accueil ; export | conforme |
+| Agenda en mobile | intervenant | Page à 375 px | corrigé : la liste d'onglets faisait déborder la page de 16 px. Elle défile maintenant dans son propre cadre |
+| Créneaux en ligne | intervenant, bénéficiaire | Publication d'un créneau, réservation depuis le portail, annulation par le personnel, créneau libéré (vérifié dans Firestore) | conforme |
+| Tâches | intervenant, accueil | Tâche assignée à l'accueil, notification reçue avec l'émetteur affiché, marquer comme lue | conforme |
+| Missions bénévoles | intervenant, bénévole | Mission créée, puis démarrée par le bénévole ; accès restreints du bénévole | conforme |
+| Partenaires et orientation | intervenant | Partenaire créé ; orientation vers un partenaire et fiche de liaison enregistrée | conforme (PDF non téléchargé, voir plus bas) |
+| Notifications | intervenant, accueil | Liste, filtres, marquer comme lue, émetteur affiché | corrigé : un message du portail affichait « Compte hors équipe » comme émetteur ; il affiche maintenant « Personne accompagnée (portail) » |
+| Inscription au portail et pré-demande | bénéficiaire | Inscription, bandeau « Confirmez votre adresse courriel » (disparaît après le lien), pré-demande en 7 étapes, proposition de premier rendez-vous | conforme |
+| Pré-dossier : validation | accueil | Validation avec désignation du référent | conforme |
+| Pré-dossier : refus | accueil | Refus de D-261203-3JAU, motif « Doublon d'un dossier existant », statut `refuse` vérifié dans Firestore | conforme |
+| Pré-dossier : fusion | superadmin | Fusion avec confirmation « identité vérifiée en personne » ; compte du portail rattaché au dossier cible | conforme |
+| Pré-dossier : fusion | accueil | Bouton « Fusionner » proposé | corrigé : l'API refuse la fusion sans pilotage complet du dossier cible (S-01), et l'erreur n'apparaissait qu'après deux confirmations. Le bouton est masqué pour ce rôle, avec un mot invitant à signaler le doublon à l'administration |
+| Portail bénéficiaire | bénéficiaire | Rendez-vous, envoi de document, message, notifications, profil, « Télécharger mes données » | conforme |
+| Administration | superadmin, admin | Utilisateurs (création, désactivation, réactivation), organisme, sécurité, portail, Ari, journal d'audit, conformité | conforme |
+| Statistiques | admin | Recalcul, limite d'une heure signalée, exports CSV, XLSX et PDF générés | conforme |
+| Ari | intervenant | Bulle générale : réponse reçue ; onglet du dossier : « Contexte de dossier désactivé » (réglage de l'organisme) | conforme |
+| Navigation côté client | tous | Passages entre pages par les liens du menu (sans rechargement complet) | conforme après rechargement du Worker (voir plus bas) |
+| Mobile 375 × 812 | intervenant, bénéficiaire | Tableau de bord, dossiers, agenda, notifications, pages du portail | conforme (après le correctif de l'agenda) |
+| Accessibilité (échantillon) | tous | Lien d'évitement, focus visible, noms accessibles des liens et boutons, champs reliés à leurs libellés | conforme, avec les remarques mineures ci-dessous |
+
+## Défauts
+
+### Corrigés pendant la recette
+
+| Gravité | Défaut | Fichiers |
+| :-- | :-- | :-- |
+| Majeure | Dossier clos, archivé ou refusé : l'écriture restait proposée. Le message de succès s'affichait, puis le refus des règles | `apps/web/src/features/notes/OngletNotes.tsx`, `plan/OngletPlan.tsx`, `documents/donnees.ts`, `orientations/OngletOrientations.tsx`, `orientations/composants/DetailOrientation.tsx`, `messagerie/OngletMessages.tsx`, `portail/pages/MessagesPortailPage.tsx` |
+| Moyenne | Après création d'un dossier, la fiche signalait un accès refusé jusqu'au rechargement | `apps/web/src/features/dossiers/creation/enregistrement.ts`, `creation/FormulaireNouveauDossier.tsx` |
+| Moyenne | Fusion proposée à l'accueil alors que l'API la refuse (S-01) | `apps/web/src/features/dossiers/pre-dossiers/DetailPreDossier.tsx` |
+| Mineure | Émetteur « Compte hors équipe » pour un message venu du portail | `apps/web/src/features/notifications/logique.ts` (+ test), `notifications/pages/NotificationsPage.tsx` |
+| Mineure | Débordement horizontal de l'agenda à 375 px | `apps/web/src/features/agenda/pages/AgendaPage.tsx` |
+| Mineure | Colonne « Domaines » débordant de la liste des dossiers à 1366 px | `apps/web/src/features/dossiers/liste/ListeDossiers.tsx` |
+
+### Ouverts
+
+| Gravité | Défaut |
+| :-- | :-- |
+| Mineure | Pré-demande, étape « Vérifier et envoyer » : « Modifier » ramène à l'étape 1 au lieu de l'étape concernée. |
+| Mineure | Détection de doublons : mêmes nom et prénom avec une date de naissance différente → score 30, sous le seuil. Aucun doublon n'est signalé. C'est un choix de conception à confirmer. |
+| Mineure | Liste des pré-dossiers : « reçu à l'instant », alors que le détail indique « il y a 47 secondes ». |
+| Mineure (accessibilité) | Journal d'audit : les boutons des lignes sont nommés par un identifiant numérique. |
+| Mineure (accessibilité) | Onglet « Identité et foyer » : deux boutons « Ajouter » sans contexte (foyer, contacts). |
+| Mineure | Barre de navigation du portail en mobile : « Rendez-vo… » est tronqué. |
+| Mineure | Tableau des utilisateurs : il défile à l'intérieur de son cadre à 1366 px. |
+| Mineure (performance) | `/api/ari/statut` est appelé à chaque navigation. |
+| Données de démonstration | `beneficiaire@exemple.test` n'est rattaché à aucun dossier. Les rendez-vous de démonstration n'apparaissent donc pas dans son portail. Les tâches de démonstration affichent « Assignée à : Intervenant·e » (`assigneNoms` du jeu de données). |
+
+### Note sur l'environnement local
+
+Après une reconstruction du site, `wrangler dev` ne servait pas les **nouveaux** fichiers de `apps/web/out`. Il renvoyait 404 pour le fragment JS modifié et pour les fichiers RSC `__next.!…txt`, donc page blanche ou « This page couldn't load ». Le service est revenu dès un rechargement du Worker (modification d'un fichier source de l'API).
+
+Le défaut « navigation côté client en 404 », noté en début de recette, venait de là. Il n'est pas reproduit : toutes les navigations par lien chargent leurs fichiers RSC en 200. Il reste à confirmer sur l'environnement de préproduction.
+
+## Non vérifiable en local
+
+- Service worker et mode hors ligne : non vérifiables dans ce navigateur intégré.
+- Envoi réel des courriels : les liens ont été lus dans l'émulateur.
+- Téléchargement du PDF de la fiche de liaison : aucun fichier téléchargé pendant la recette.
+- Double authentification (TOTP) : désactivée dans l'émulateur.
+- Comportement en production des fichiers RSC `__next.!…txt` et de l'en-tête CSP à nonce.
+
+## Validations après correctifs
+
+`npm run typecheck`, `npm run lint`, `npm run test -w @diane/web` (58 fichiers, 556 tests) et `npm run format` réussissent. Le site a été reconstruit en mode émulateurs. Les trois derniers correctifs ont été revérifiés dans le navigateur :
+
+- accueil sans bouton de fusion ;
+- émetteur « Personne accompagnée (portail) » ;
+- agenda sans débordement à 375 px.

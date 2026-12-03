@@ -22,10 +22,14 @@ export function libelleEmetteur(
   emetteurId: string | null | undefined,
   uidCourant: string | null,
   nomDe: (uid: string) => string | null,
+  type?: TypeNotification,
 ): string {
   if (!emetteurId) return 'Système (Diane)';
   if (emetteurId === uidCourant) return 'Vous';
-  return nomDe(emetteurId) ?? 'Compte hors équipe';
+  const nom = nomDe(emetteurId);
+  if (nom) return nom;
+  // Un message notifié au personnel par un compte hors personnel vient du portail (messagerie/envoi.ts).
+  return type === 'message' ? 'Personne accompagnée (portail)' : 'Compte hors équipe';
 }
 
 interface NotificationTriable {

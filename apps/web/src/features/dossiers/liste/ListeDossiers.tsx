@@ -114,7 +114,7 @@ export function ListeDossiers({ filtresInitiaux }: { filtresInitiaux: FiltresLis
         accessorFn: (d) => d.domaines.map((x) => LIBELLES_DOMAINE[x]).join(', '),
         cell: ({ row }) =>
           row.original.domaines.length > 0 ? (
-            <span className="text-sm">
+            <span className="block min-w-40 text-sm whitespace-normal">
               {row.original.domaines.map((x) => LIBELLES_DOMAINE[x]).join(', ')}
             </span>
           ) : (

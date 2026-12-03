@@ -26,6 +26,9 @@ avec la liste de contrôle du § 10. Lieux de traitement de chaque service : `VI
 1. **Firebase** : créer un projet ; *Authentication* → passer à **Identity Platform** ; activer le fournisseur
    courriel/mot de passe, l'**authentification multifacteur TOTP**, la protection contre l'énumération, la
    politique de mot de passe ; **désactiver** la création de comptes par les utilisateurs (« sign-up »).
+   Régler la **langue des modèles de courriel** sur le français (*Authentication → Modèles*) et ajouter le
+   domaine de l'application aux **domaines autorisés** : les courriels de réinitialisation du mot de passe
+   (envoyés par Firebase à la demande de l'API) et de vérification d'adresse (portail) y renvoient.
 2. **Firestore** : créer la base `(default)` en mode natif, emplacement **`northamerica-northeast1`**
    (définitif), activer la protection contre la suppression.
 3. **Compte de service de l'API** (console Google Cloud → IAM) : rôles `Cloud Datastore User` et

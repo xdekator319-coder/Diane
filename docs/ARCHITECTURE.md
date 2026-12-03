@@ -84,7 +84,7 @@ Préréglages fournis : « Coordination (droits étendus) » = {2,2,2,2,3,false}
 | `…/orientations` | superadmin ; admin `assignations≥2` ou `dossiers≥2` ; intervenant équipe | idem |
 | `…/messages` | intervenant équipe ; admin `dossiers≥2` ; superadmin ; bénéficiaire propriétaire (module `messagerie`) | création idem ; seul `luPar` est modifiable ; pas de suppression |
 | `…/interne/{doc}` (contrôle doublons, etc.) | rédacteurs de la fiche de base (personnel) | API uniquement |
-| `rendezVous/{id}` | superadmin, admin, intervenant, accueil ; bénéficiaire : `beneficiaireUid==uid` | superadmin, admin (`dossiers≥1` ou `assignations≥1`), intervenant, accueil. Bénéficiaire : via l'API (réservation) |
+| `rendezVous/{id}` | superadmin, accueil, admin `dossiers≥1` : tout l'agenda ; autre admin : ceux où il intervient ; intervenant : ceux où il intervient, tous si `partageEquipeBase`, sinon ceux des dossiers de son équipe (les requêtes portent ce filtre) ; bénéficiaire : les siens, `visiblePortail==true` | superadmin, admin (`dossiers≥1` ou `assignations≥1`), intervenant, accueil. Bénéficiaire : via l'API (réservation) |
 | `creneaux/{id}` | personnel (sauf bénévole) ; bénéficiaire si module `priseRdv` et `statut=='libre'` | personnel (sauf bénévole) ; réservation via l'API |
 | `salles/{id}` | personnel (sauf bénévole) | superadmin, admin, accueil |
 | `partenaires/{id}` | personnel (sauf bénévole) | superadmin, admin `assignations≥2`, intervenant |
@@ -100,6 +100,18 @@ Préréglages fournis : « Coordination (droits étendus) » = {2,2,2,2,3,false}
 | `audit/{id}` | superadmin | création seule (toute personne connectée, champs validés : `acteurId==uid`, `date==request.time`) ; **aucune** modification ni suppression |
 | `courriels/{id}` (journal d'envoi) | superadmin | API uniquement |
 | `mfaAide`, tout le reste | refusé | refusé |
+
+Précisions issues des audits de décembre 2026 (détail et requêtes correspondantes : [`firebase/REQUETES.md`](../firebase/REQUETES.md)) :
+
+- **Équipe** : un membre doit être un intervenant ou un administrateur actif. À la création, l'équipe compte 3 membres au plus ;
+  ensuite, chaque écriture ajoute ou retire **un** membre (`arrayUnion` / `arrayRemove`), ce qui écarte les écrasements concurrents.
+- **Dossier clos ou archivé** : figé ; seule la réouverture par un pilote le rend de nouveau modifiable.
+- **`…/clotures/{id}`** : archive du motif, de la date et du bilan à chaque réouverture ; création seule, lecture comme les évaluations.
+- **Créneau réservé en ligne** : l'annulation du rendez-vous par le personnel libère le créneau dans le même lot.
+- **Notifications** : le destinataire doit être lié à l'émetteur selon le type ; liens internes seulement ; le bénévole n'en crée pas.
+- **Champs réservés à l'API** (refusés aux clients) : `utilisateurs.jetonsValidesApres` et `origine`, `rendezVous.rappels.pourDebut`,
+  `documents.alertesPour` ; `systeme/*` et `limites/*` n'ont aucun accès client.
+- **Révocation** : un jeton dont `auth_time` précède `utilisateurs/{uid}.jetonsValidesApres` est refusé par l'API et par les règles.
 
 Le bénévole n'accède **à aucun dossier** : uniquement à ses tâches (`taches`) qui portent les seules informations pratiques.
 
@@ -204,6 +216,7 @@ dossiers/{id}/orientations/{oid}:  { partenaireId, partenaireNom, motif, domaine
                                      statut: 'envoyee'|'contact_effectue'|'acceptee'|'liste_attente'|'refusee', retour?: string, ficheLiaison?: string,
                                      consentementVerifie: boolean, dateEnvoi: Timestamp, historiqueStatuts: {statut, date: Timestamp, par}[], ... }
 dossiers/{id}/messages/{mid}:      { auteurId, auteurRole: 'beneficiaire'|'personnel', auteurNom, contenu, creeLe, luPar: string[] }
+dossiers/{id}/clotures/{cid}:      { date, motif, bilan /* ≤ 20 000 caractères */, par, rouvertLe, rouvertPar }
 dossiers/{id}/interne/controle:    { doublonsPotentiels: {dossierId, numero, score, motifs: string[]}[], verifieLe }
 
 rendezVous/{id}: { titre, type: 'individuel'|'collectif', categorie: 'accueil'|'evaluation'|'suivi'|'atelier'|'accompagnement'|'autre',
@@ -211,7 +224,7 @@ rendezVous/{id}: { titre, type: 'individuel'|'collectif', categorie: 'accueil'|'
                    participantsDossierIds?: string[], intervenantIds: string[],
                    lieu: { type: 'salle'|'domicile'|'exterieur'|'telephone'|'visio', salleId?, salleNom?, adresse?, details? },
                    statut: 'planifie'|'confirme'|'realise'|'manque'|'annule', visiblePortail: boolean,
-                   rappels: { envoyes: number[] /* heures déjà traitées */ }, notesLogistiques?, creneauId?, ... }
+                   rappels: { envoyes: number[] /* heures déjà traitées */, pourDebut?: Timestamp /* API : ré-armement si déplacé */ }, notesLogistiques?, creneauId?, ... }
 creneaux/{id}:   { debut, fin, intervenantId, intervenantNom, categorie: 'accueil'|'evaluation'|'suivi', lieu, statut: 'libre'|'reserve'|'annule', rendezVousId?, ... }
 salles/{id}:     { nom, capacite?, emplacement?, actif }
 partenaires/{id}:{ nom, categories: ('hebergement'|'sante_mentale'|'aide_juridique'|'banque_alimentaire'|'emploi'|'sante'|'famille'|'autre')[], domaines: Domaine[],

@@ -54,11 +54,13 @@ export interface DroitsDocuments {
 export function useDroitsDocuments(dossier: DossierAvecId): DroitsDocuments {
   const { peut } = useAuth();
   const ctx = (sensibilite: 'administratif' | 'sensible') => ({ dossier, document: { sensibilite } });
+  // Dossier clos, archivé ou refusé : lecture seule (les règles refusent toute écriture).
+  const fige = dossier.statut === 'clos' || dossier.statut === 'archive' || dossier.statut === 'refuse';
   return {
     lireAdministratif: peut('document.lire', ctx('administratif')),
     lireSensible: peut('document.lire', ctx('sensible')),
-    ecrireAdministratif: peut('document.ecrire', ctx('administratif')),
-    ecrireSensible: peut('document.ecrire', ctx('sensible')),
+    ecrireAdministratif: !fige && peut('document.ecrire', ctx('administratif')),
+    ecrireSensible: !fige && peut('document.ecrire', ctx('sensible')),
   };
 }
 
