@@ -118,3 +118,15 @@ d'intégration trouvé ; les écritures ont été contrôlées dans l'émulateur
 Non vérifié : l'envoi réel du lien de définition du mot de passe (l'émulateur ne distribue pas de courriel), le
 service worker, et tout comportement en production.
 
+### Contrôle en production après le déploiement des correctifs
+
+Lectures sans effet seulement. `GET /api/public/config` répond 200 (cache de 60 s) ; sans connexion, `config/portail`
+et `config/organisme` répondent 403 dans Firestore ; les pages de connexion et d'inscription se chargent sans erreur de
+console et ne lisent plus Firestore avant la connexion.
+
+Défaut trouvé et corrigé à cette occasion : un navigateur qui avait déjà ouvert l'application gardait l'ancienne
+version tant que l'utilisateur ne cliquait pas sur « Mettre à jour », et ses pages sans connexion ne se chargeaient
+plus avec les nouvelles règles. Une version déjà en attente à l'ouverture de la page est maintenant activée d'emblée.
+L'activation automatique elle-même n'a pas pu être observée en production (il faudrait un déploiement de plus) ; elle
+est couverte par un test unitaire.
+
