@@ -14,7 +14,12 @@ export type StatutAuth =
   | 'synchronisation_droits'
   | 'pret'
   | 'compte_inactif'
-  | 'profil_absent';
+  | 'profil_absent'
+  /**
+   * Bénéficiaire dont l'adresse du compte n'est plus celle du profil (R-02) : l'API et les règles refusent
+   * tout. La session est fermée aussitôt (`AuthProvider`), avec le motif `adresse-modifiee`.
+   */
+  | 'adresse_discordante';
 
 /** Groupes de routes (docs/ARCHITECTURE.md §6). */
 export type GroupeRoute = 'connexion' | 'activation2fa' | 'personnel' | 'portail' | 'public';
@@ -38,8 +43,30 @@ export const MOTIFS_CONNEXION = {
     'La validation en deux étapes est activée sur votre compte. Reconnectez-vous en utilisant votre code.',
   session: 'Votre session a expiré. Veuillez vous reconnecter.',
   deconnexion: 'Vous êtes déconnecté·e.',
+  'adresse-modifiee':
+    'L’adresse de ce compte a changé : vous ne pouvez plus accéder à votre espace avec ce compte. Contactez l’organisme.',
 } as const;
 export type MotifConnexion = keyof typeof MOTIFS_CONNEXION;
+
+/** Adresse courriel comparable (sans espaces, en minuscules), comme l'API et les règles. */
+export function normaliserCourrielSession(v: string | null | undefined): string {
+  return (v ?? '').replace(/\s+/g, '').toLowerCase();
+}
+
+/**
+ * R-02 : un compte bénéficiaire dont l'adresse (jeton Firebase) n'est pas celle de son profil Diane n'ouvre
+ * plus rien (API : 401 `jeton_invalide` ; règles : `permission-denied`, profil seul lisible). Adresse absente
+ * d'un côté : discordant. Le personnel n'est pas concerné.
+ */
+export function courrielCompteDiscordant(
+  role: Role,
+  courrielCompte: string | null | undefined,
+  courrielProfil: string | null | undefined,
+): boolean {
+  if (role !== 'beneficiaire') return false;
+  const compte = normaliserCourrielSession(courrielCompte);
+  return !compte || compte !== normaliserCourrielSession(courrielProfil);
+}
 
 /** Normalise un chemin : sans paramètres, avec barre finale (sauf la racine). */
 export function normaliserChemin(chemin: string): string {
@@ -149,6 +176,8 @@ export function decisionGarde({ statut, role, groupe, chemin }: EntreeGarde): De
       case 'chargement':
       case 'synchronisation_droits':
         return { type: 'attendre', motif: statut };
+      case 'adresse_discordante':
+        return { type: 'attendre', motif: 'chargement' };
       case 'deconnecte':
         return { type: 'rediriger', vers: lienConnexion(CHEMINS.activer2fa) };
       case 'second_facteur_requis':
@@ -166,6 +195,9 @@ export function decisionGarde({ statut, role, groupe, chemin }: EntreeGarde): De
     case 'chargement':
     case 'synchronisation_droits':
       return { type: 'attendre', motif: statut };
+    // Déconnexion en cours (AuthProvider) : rien n'est affiché ni lu d'ici là.
+    case 'adresse_discordante':
+      return { type: 'attendre', motif: 'chargement' };
     case 'deconnecte':
       return { type: 'rediriger', vers: lienConnexion(chemin) };
     case 'second_facteur_requis':
@@ -222,6 +254,8 @@ export function decisionRacine(statut: StatutAuth, role: Role | null): DecisionG
     case 'compte_inactif':
     case 'profil_absent':
       return { type: 'bloquer', motif: statut };
+    case 'adresse_discordante':
+      return { type: 'attendre', motif: 'chargement' };
     default:
       return { type: 'attendre', motif: statut };
   }

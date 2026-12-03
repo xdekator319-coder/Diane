@@ -130,6 +130,8 @@ export async function envoyerPiecesSuite(uid: string): Promise<void> {
         await deposerNouvellePiece({
           uid,
           dossierId: s.dossierId,
+          // Suite immédiate d'une pré-demande : la fiche de la pièce est créée par l'API (R-06).
+          statutDossier: 'pre_dossier',
           categorie: suivant.piece.categorie,
           nom: suivant.piece.nom,
           fichier: suivant.piece.fichier,

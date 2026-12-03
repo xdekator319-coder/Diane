@@ -92,6 +92,11 @@ export interface Acteur {
   dossierId?: string;
   /** Pas de document utilisateurs/{uid}. */
   sansDocument?: boolean;
+  /**
+   * Courriel porté par le jeton (`email`). Défaut : `${uid}@exemple.test`, celui du profil écrit par `amorcer`.
+   * `null` : aucun courriel dans le jeton.
+   */
+  courrielJeton?: string | null;
 }
 
 const perms = (
@@ -161,6 +166,8 @@ export function bd(env: RulesTestEnvironment, acteur: Acteur | CleActeur): Fires
         : { sign_in_provider: 'password', sign_in_second_factor: 'totp', identities: {} },
   };
   if (claim !== null) jeton.role = claim;
+  const courriel = a.courrielJeton === undefined ? `${a.uid}@exemple.test` : a.courrielJeton;
+  if (courriel !== null) jeton.email = courriel;
   return env.authenticatedContext(a.uid, jeton).firestore() as unknown as Firestore;
 }
 

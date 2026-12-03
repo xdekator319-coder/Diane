@@ -171,7 +171,8 @@ function TableauDeBord({
           <AlertTitle>Votre demande est en cours d’examen</AlertTitle>
           <AlertDescription>
             Demande n° {numero}. Notre équipe va la lire et vous contactera. Vous n’avez rien d’autre à faire
-            pour le moment.
+            pour le moment. Quand votre demande sera traitée, ce compte sera fermé ; si votre équipe vous
+            ouvre l’accès en ligne, vous recevrez par courriel un lien pour créer votre mot de passe.
           </AlertDescription>
         </Alert>
       )}

@@ -31,14 +31,24 @@ import {
 } from '@diane/shared';
 import { onIdTokenChanged, type IdTokenResult, type User } from 'firebase/auth';
 import { onSnapshot } from 'firebase/firestore';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import { definirActeurJournal } from '@/lib/audit';
 import { nomCompletProfil } from '@/lib/auth/nom';
-import type { StatutAuth } from '@/lib/auth/redirections';
+import { courrielCompteDiscordant, type StatutAuth } from '@/lib/auth/redirections';
 import {
   aUnFacteurTotp,
   consommerConnexionRecente,
+  deconnecter,
   ecouterDeconnexionAutresOnglets,
   signalerConnexion,
   useSecondFacteurEnAttente,
@@ -317,9 +327,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!profilCourant || profilCourant.statut === 'chargement') return 'chargement';
     if (profilCourant.statut === 'absent' || !profil) return 'profil_absent';
     if (!profil.actif) return 'compte_inactif';
+    // R-02 : l'adresse du compte a changé hors de Diane → plus aucun accès ; la session est fermée ci-dessous.
+    if (courrielCompteDiscordant(profil.role, session.utilisateur.email, profil.courriel)) {
+      return 'adresse_discordante';
+    }
     if (claims?.role !== profil.role) return 'synchronisation_droits';
     return 'pret';
   })();
+
+  // R-02 : déconnexion (une seule fois) avec un motif explicite sur l'écran de connexion. Après la
+  // déconnexion, la session est vide : l'état ne peut plus redevenir `adresse_discordante` sans reconnexion.
+  const deconnexionDiscordance = useRef(false);
+  useEffect(() => {
+    if (statut !== 'adresse_discordante' || deconnexionDiscordance.current) return;
+    deconnexionDiscordance.current = true;
+    void deconnecter({ motif: 'adresse-modifiee' });
+  }, [statut]);
 
   // Claims divergents : rafraîchissement forcé du jeton, puis nouvelles tentatives espacées.
   // Le compteur est propre à chaque divergence (uid, rôle du profil, rôle du jeton).

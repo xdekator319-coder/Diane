@@ -18,6 +18,7 @@ import { refs, useCollection } from '@/lib/firestore';
 import { Info, ListeInfos, Section } from '../fiche/composants';
 import { archiverDossier, changerStatutSuivi, rouvrirDossier } from '../fiche/donnees';
 import { useDroitsFiche } from '../fiche/droits';
+import { statutPermetCloture } from '../fiche/logique';
 import { ProcedureCloture } from '../fiche/ProcedureCloture';
 
 /**
@@ -29,7 +30,7 @@ export function OngletCloture({ dossier }: { dossier: DossierAvecId }) {
   const confirmer = useConfirmation();
   const { parUid } = useMembresEquipe({ actif: true });
   const uid = droits.uid;
-  const enSuivi = dossier.statut === 'actif' || dossier.statut === 'en_attente';
+  const enSuivi = statutPermetCloture(dossier.statut);
   const ferme = dossier.statut === 'clos' || dossier.statut === 'archive';
   const auteurCloture = dossier.cloture ? parUid.get(dossier.cloture.par) : undefined;
   // Clôtures antérieures archivées à chaque réouverture (Q-04) ; lecture réservée aux droits « sensible ».

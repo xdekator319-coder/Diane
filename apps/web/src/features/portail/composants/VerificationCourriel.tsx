@@ -42,7 +42,7 @@ export function useCourrielConfirme(): boolean {
 /**
  * Rappel de vérification de l'adresse courriel d'un compte du portail créé par auto-inscription.
  * Un courriel de confirmation est envoyé une fois par session de navigation ; la personne peut le redemander.
- * Tant que l'adresse n'est pas confirmée, le compte ne peut pas être rattaché à un dossier existant.
+ * Tant que l'adresse n'est pas confirmée, le compte ne peut ni déposer de pré-demande ni réserver en ligne.
  */
 export function VerificationCourriel({ message }: { message?: ReactNode } = {}) {
   const { utilisateurFirebase } = useAuth();

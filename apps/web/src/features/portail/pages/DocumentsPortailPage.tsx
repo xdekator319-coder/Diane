@@ -1,6 +1,6 @@
 'use client';
 
-import type { AvecId, CategorieDocument, DocumentDossier } from '@diane/shared';
+import type { AvecId, CategorieDocument, DocumentDossier, StatutDossier } from '@diane/shared';
 import { DownloadIcon, FileTextIcon, TriangleAlertIcon } from 'lucide-react';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
@@ -38,7 +38,8 @@ const merci = () =>
 
 /** Mes documents : pièces demandées, dépôt libre, et suivi des documents envoyés. */
 export default function DocumentsPortailPage() {
-  const { uid, dossierId, modules } = usePortail();
+  const { uid, dossierId, dossier, modules } = usePortail();
+  const statutDossier = dossier.donnees?.statut ?? null;
   const documents = useDocumentsPortail(dossierId);
   const pieces = useMemo(() => classerPieces(documents.donnees), [documents.donnees]);
   const aRefaire = pieces.envoyees.filter((p) => p.statut === 'refuse');
@@ -53,7 +54,16 @@ export default function DocumentsPortailPage() {
   /** Envoie un fichier pour une pièce existante, ou crée une nouvelle pièce si l'API ne l'accepte pas. */
   const fournir = async (p: Piece, fichier: File) => {
     if (televersementPossibleSur(p)) await fournirPieceExistante(dossierId, p.id, fichier);
-    else await deposerNouvellePiece({ uid, dossierId, categorie: p.categorie, nom: p.nom, fichier });
+    else {
+      await deposerNouvellePiece({
+        uid,
+        dossierId,
+        statutDossier,
+        categorie: p.categorie,
+        nom: p.nom,
+        fichier,
+      });
+    }
     merci();
   };
 
@@ -129,7 +139,7 @@ export default function DocumentsPortailPage() {
             )}
           </section>
 
-          {depotActif && <DepotLibre uid={uid} dossierId={dossierId} />}
+          {depotActif && <DepotLibre uid={uid} dossierId={dossierId} statutDossier={statutDossier} />}
 
           <section aria-labelledby="titre-envoyes" className="space-y-3">
             <h2 id="titre-envoyes" className="text-xl font-semibold">
@@ -245,7 +255,15 @@ function BoutonTelecharger({ dossierId, piece }: { dossierId: string; piece: Pie
   );
 }
 
-function DepotLibre({ uid, dossierId }: { uid: string; dossierId: string }) {
+function DepotLibre({
+  uid,
+  dossierId,
+  statutDossier,
+}: {
+  uid: string;
+  dossierId: string;
+  statutDossier: StatutDossier | null;
+}) {
   const idNom = useId();
   const idAide = useId();
   const [categorie, setCategorie] = useState<CategorieDocument | ''>('');
@@ -256,6 +274,7 @@ function DepotLibre({ uid, dossierId }: { uid: string; dossierId: string }) {
     await deposerNouvellePiece({
       uid,
       dossierId,
+      statutDossier,
       categorie,
       nom: nom.trim() || libelleCategoriePortail(categorie),
       fichier,

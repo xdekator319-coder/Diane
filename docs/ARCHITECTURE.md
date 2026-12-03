@@ -267,10 +267,12 @@ GET    /api/admin/dossiers/:id/export               superadmin ou équipe — ex
 GET    /api/public/config                           public, cache 60 s ; nom et coordonnées de l'organisme, modules actifs du portail (config/* n'est plus lisible sans connexion)
 POST   /api/portail/inscription                     public, si module autoInscription actif ; limitation de débit ; crée le compte bénéficiaire
 POST   /api/portail/pre-demande                     bénéficiaire sans dossier — crée le pré-dossier (statut pre_dossier), détection de doublons, quota
-POST   /api/portail/acces                           personnel rédacteur de la fiche — crée/lie le compte bénéficiaire d'un dossier existant
+POST   /api/portail/acces                           personnel rédacteur de la fiche — crée un compte bénéficiaire NEUF à l'adresse de la fiche (un compte créé en ligne à cette adresse est supprimé et remplacé, jamais réutilisé)
+POST   /api/portail/acces/retrait                   personnel rédacteur de la fiche — supprime le compte lié au dossier ; sur un pré-dossier, annule ses réservations en ligne
+POST   /api/portail/fusion                          pilotage — fusionne un pré-dossier dans un dossier existant ; ne lie aucun compte, supprime celui de la pré-demande
 POST   /api/portail/reservations                    bénéficiaire (module priseRdv) — réserve un créneau (transaction) → rendezVous
 DELETE /api/portail/reservations/:rendezVousId      bénéficiaire — annule
-PUT    /api/fichiers/:dossierId/:documentId         téléverse (corps brut). Le document de métadonnées doit exister et être accessible à l'appelant
+PUT    /api/fichiers/:dossierId/:documentId         téléverse (corps brut). Le document de métadonnées doit exister et être accessible à l'appelant ; exception : le titulaire d'un pré-dossier fournit le titre et la catégorie en en-têtes et l'API crée la fiche (plafond de pièces)
 GET    /api/fichiers/:dossierId/:documentId         télécharge (Content-Disposition: attachment ; `?apercu=1` → inline pour PDF/images, en-têtes sûrs)
 DELETE /api/fichiers/:dossierId/:documentId
 POST   /api/statistiques/recalculer                 superadmin, admin statistiques≥2

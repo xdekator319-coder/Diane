@@ -22,7 +22,14 @@ vi.mock('@/lib/audit', () => ({
 }));
 vi.mock('@/lib/api', () => ({
   appelApi: (...a: unknown[]) => appel(...a),
-  ErreurApi: class extends Error {},
+  ErreurApi: class extends Error {
+    constructor(
+      readonly code: string,
+      message?: string,
+    ) {
+      super(message ?? code);
+    }
+  },
 }));
 vi.mock('@/features/agenda', () => ({
   chargerAnnulationsDossier: (...a: unknown[]) => charger(...a),
@@ -42,7 +49,15 @@ vi.mock('@/lib/firestore', () => ({
   traduireErreurFirestore: () => ({ code: 'acces_refuse', message: 'refus' }),
 }));
 
-import { fusionnerPreDossier, refuserPreDossier, validerPreDossier } from './actions';
+import { ErreurApi } from '@/lib/api';
+
+import {
+  fusionnerPreDossier,
+  refuserPreDossier,
+  validerPreDossier,
+  validerPreDossierAvecCompte,
+} from './actions';
+import { ErreurValidationPreDossier } from './regles';
 
 const dossier = (beneficiaireUid: string | null) =>
   ({
@@ -60,26 +75,87 @@ beforeEach(() => {
   annuler.mockReset();
 });
 
-describe('validerPreDossier (N-02)', () => {
-  it('sans compte lié : aucune écriture du courriel', async () => {
-    await validerPreDossier(dossier(null), 'int1', 'acc1', { courrielFiche: 'x@exemple.test' });
+describe('validerPreDossier (sans compte lié)', () => {
+  it('écriture directe, sans appel à l’API', async () => {
+    await validerPreDossier(dossier(null), 'int1', 'acc1');
     const maj = ops.find((o) => o.type === 'maj')!;
-    expect(maj.donnees).not.toHaveProperty(['coordonnees.courriel']);
     expect(maj.donnees.statut).toBe('actif');
-  });
-
-  it('compte lié : corrige le courriel de la fiche dans la même écriture', async () => {
-    await validerPreDossier(dossier('b1'), 'int1', 'acc1', { courrielFiche: 'alex@exemple.test' });
-    const maj = ops.find((o) => o.type === 'maj')!;
-    expect(maj.donnees['coordonnees.courriel']).toBe('alex@exemple.test');
-    // Refus des règles géré par l'action (message explicite), pas par le toast générique.
-    expect(valider).toHaveBeenCalledWith(expect.anything(), { messageErreur: false });
-  });
-
-  it('compte lié, fiche déjà conforme : statut seul', async () => {
-    await validerPreDossier(dossier('b1'), 'int1', 'acc1', { courrielFiche: null });
-    const maj = ops.find((o) => o.type === 'maj')!;
     expect(maj.donnees).not.toHaveProperty(['coordonnees.courriel']);
+    expect(appel).not.toHaveBeenCalled();
+  });
+});
+
+describe('validerPreDossierAvecCompte (R-01)', () => {
+  const retrait = { ok: true, retire: true, rendezVousAnnules: 2, piecesMasquees: 3 };
+
+  it('retrait, puis validation, puis compte neuf à l’adresse de la fiche', async () => {
+    appel
+      .mockResolvedValueOnce(retrait)
+      .mockResolvedValueOnce({ uid: 'n1', existant: false, compteRemplace: false, courrielEnvoye: true });
+    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', { ouvrirPortail: true });
+    expect(appel.mock.calls.map((c) => c[1])).toEqual(['/portail/acces/retrait', '/portail/acces']);
+    expect(appel.mock.calls[1]?.[2]).toMatchObject({
+      corps: { dossierId: 'p1', courriel: 'ancien@exemple.test', envoyerInvitation: true },
+    });
+    // La validation n'est écrite qu'après le retrait, et sa confirmation est attendue.
+    expect(valider).toHaveBeenCalledWith(expect.anything(), { messageErreur: false });
+    expect(ops.find((o) => o.type === 'maj')?.donnees.statut).toBe('actif');
+    expect(r).toEqual({
+      numero: 'P-1',
+      compteRetire: true,
+      rendezVousAnnules: 2,
+      piecesMasquees: 3,
+      acces: { etat: 'cree', courriel: 'ancien@exemple.test', courrielEnvoye: true },
+    });
+  });
+
+  it('échec du retrait : rien n’est écrit', async () => {
+    appel.mockRejectedValueOnce(new Error('réseau'));
+    const e = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', {
+      ouvrirPortail: true,
+    }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ErreurValidationPreDossier);
+    expect((e as ErreurValidationPreDossier).etape).toBe('retrait');
+    expect(valider).not.toHaveBeenCalled();
+  });
+
+  it('échec de la validation après le retrait : nouvel essai qui cumule le premier retrait', async () => {
+    appel.mockResolvedValueOnce(retrait);
+    valider.mockRejectedValueOnce(new Error('permission-denied'));
+    const e = (await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', {
+      ouvrirPortail: false,
+    }).catch((x: unknown) => x)) as ErreurValidationPreDossier;
+    expect(e.etape).toBe('validation');
+    expect(e.retrait).toEqual(retrait);
+    // Second essai : le retrait (idempotent) ne retire plus rien, le bilan garde le premier.
+    appel.mockResolvedValueOnce({ ok: true, retire: false, rendezVousAnnules: 0, piecesMasquees: 0 });
+    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', {
+      ouvrirPortail: false,
+      retraitPrecedent: e.retrait,
+    });
+    expect(r).toMatchObject({
+      compteRetire: true,
+      rendezVousAnnules: 2,
+      piecesMasquees: 3,
+      acces: { etat: 'non_demande' },
+    });
+    expect(appel).toHaveBeenCalledTimes(2);
+  });
+
+  it('échec de l’ouverture du portail : validation acquise, échec signalé', async () => {
+    appel
+      .mockResolvedValueOnce(retrait)
+      .mockRejectedValueOnce(new ErreurApi('conflit', 'Compte du personnel.'));
+    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', { ouvrirPortail: true });
+    expect(r.acces).toEqual({ etat: 'echec', message: 'Compte du personnel.' });
+  });
+
+  it('fiche sans courriel : pas d’ouverture du portail', async () => {
+    appel.mockResolvedValueOnce(retrait);
+    const d = { ...dossier('b1'), coordonnees: { telephones: [] } } as unknown as AvecId<Dossier>;
+    const r = await validerPreDossierAvecCompte(d, 'int1', 'acc1', { ouvrirPortail: true });
+    expect(r.acces).toEqual({ etat: 'sans_courriel' });
+    expect(appel).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -107,33 +183,25 @@ describe('refuserPreDossier', () => {
   });
 });
 
-describe('fusionnerPreDossier', () => {
+describe('fusionnerPreDossier (R-03, R-04)', () => {
   it('rappelle tant que l’API répond « non terminé » et cumule les compteurs', async () => {
     appel
       .mockResolvedValueOnce({
         documentsDeplaces: 3,
         termine: false,
         rendezVousAnnules: 0,
-        rendezVousRepris: 0,
+        compteSupprime: false,
       })
       .mockResolvedValueOnce({
         documentsDeplaces: 1,
         termine: true,
-        compteRattache: false,
         rendezVousAnnules: 2,
-        rendezVousRepris: 0,
+        compteSupprime: true,
       });
     const progression: number[] = [];
     const r = await fusionnerPreDossier('p1', { id: 'd1', numero: 'D-1' }, (n) => progression.push(n));
-    expect(r).toEqual({
-      numero: 'D-1',
-      pieces: 4,
-      compteRattache: false,
-      rendezVousAnnules: 2,
-      rendezVousRepris: 0,
-    });
+    expect(r).toEqual({ numero: 'D-1', pieces: 4, compteSupprime: true, rendezVousAnnules: 2 });
     expect(progression).toEqual([3, 4]);
-    // N-02 : plus aucune attestation « identité vérifiée en personne ».
     for (const c of appel.mock.calls) {
       expect((c[2] as { corps: Record<string, unknown> }).corps).toEqual({
         preDossierId: 'p1',
@@ -142,14 +210,14 @@ describe('fusionnerPreDossier', () => {
     }
   });
 
-  it('sans compte du portail : compteRattache absent', async () => {
+  it('sans compte du portail : compteSupprime faux', async () => {
     appel.mockResolvedValueOnce({
       documentsDeplaces: 0,
       termine: true,
       rendezVousAnnules: 0,
-      rendezVousRepris: 0,
+      compteSupprime: false,
     });
     const r = await fusionnerPreDossier('p1', { id: 'd1', numero: 'D-1' });
-    expect(r.compteRattache).toBeUndefined();
+    expect(r.compteSupprime).toBe(false);
   });
 });

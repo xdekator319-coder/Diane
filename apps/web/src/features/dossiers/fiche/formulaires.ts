@@ -412,6 +412,14 @@ export const formulaireConsentementSchema = z
         path: ['valideJusquau'],
         message: 'La fin de validité doit suivre la date du recueil.',
       });
+    } else if (v.valideJusquau && v.valideJusquau < aujourdhui()) {
+      // Les règles refusent un consentement « valide » adossé à une pièce déjà échue (N-09).
+      ctx.addIssue({
+        code: 'custom',
+        path: ['valideJusquau'],
+        message:
+          'Cette date est déjà passée : le consentement serait échu dès son enregistrement. Choisissez une date à venir (aujourd’hui au plus tôt) ou laissez le champ vide.',
+      });
     }
     if (v.mode === 'signature_electronique') {
       if (!v.signatureDataUrl) {

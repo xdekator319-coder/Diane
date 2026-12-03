@@ -59,4 +59,11 @@ export function acteurDepuisDoc(
   };
 }
 
+/**
+ * Adresse courriel comparable : espaces retirés, minuscules. Les profils bénéficiaires stockent leur courriel
+ * sous cette forme (R-02) ; les règles Firestore comparent avec `.lower()`.
+ */
+export const normaliserCourriel = (v: unknown): string =>
+  typeof v === 'string' ? v.replace(/\s+/g, '').toLowerCase() : '';
+
 export const nomActeur = (a: Pick<ActeurApi, 'prenom' | 'nom'>): string => `${a.prenom} ${a.nom}`.trim();

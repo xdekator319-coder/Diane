@@ -293,6 +293,8 @@ export class Simulateur {
   motDePasseEnEchec = false;
   /** L'envoi du lien de (ré)initialisation (accounts:sendOobCode) échoue (tests N-01). */
   lienEnEchec = false;
+  /** La suppression d'un compte (accounts:delete) échoue (tests R-03, R-08). */
+  suppressionEnEchec = false;
   /** Courriels de (ré)initialisation du mot de passe « envoyés » par Firebase (adresses). */
   readonly liensEnvoyes: string[] = [];
   /** Nombre de runAggregationQuery reçues (Q-01). */
@@ -468,6 +470,7 @@ export class Simulateur {
         return Response.json(trouves.length ? { users: trouves } : {});
       }
       case ':delete':
+        if (this.suppressionEnEchec) return ko('INTERNAL_ERROR');
         if (!this.comptes.delete(String(c.localId))) return ko('USER_NOT_FOUND');
         return Response.json({});
       case ':sendOobCode': {

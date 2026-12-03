@@ -28,10 +28,10 @@ import {
 } from './accesPortail';
 
 /**
- * Création (ou liaison) du compte du portail bénéficiaire : `POST /api/portail/acces`.
+ * Création du compte du portail bénéficiaire : `POST /api/portail/acces`.
  * L'adresse est toujours celle de la fiche (N-15) : la changer est un acte distinct, sur la fiche.
- * Un compte existant à cette adresse est rattaché après remplacement de son mot de passe et fermeture de
- * ses sessions (N-01). Le lien de définition du mot de passe n'est affiché qu'en développement
+ * Un compte existant n'est jamais réutilisé (R-03, R-07) : un compte créé en ligne à cette adresse est supprimé
+ * et remplacé par un compte neuf. Le lien de définition du mot de passe n'est affiché qu'en développement
  * (émulateur) ; en production il part uniquement par courriel.
  */
 export function DialogueAccesPortail({
@@ -78,7 +78,13 @@ function Contenu({ dossier, fermer }: { dossier: DossierAvecId; fermer: () => vo
         schema: reponseAccesPortailSchema,
       });
       setResultat(r);
-      toast.success(r.existant ? 'Compte existant rattaché au dossier' : 'Accès au portail créé');
+      toast.success(
+        r.existant
+          ? 'Invitation renvoyée'
+          : r.compteRemplace
+            ? 'Compte remplacé : accès au portail créé'
+            : 'Accès au portail créé',
+      );
     } catch (e) {
       setErreur(messageErreurAccesPortail(e));
     } finally {
@@ -188,9 +194,10 @@ function Contenu({ dossier, fermer }: { dossier: DossierAvecId; fermer: () => vo
         <TriangleAlertIcon aria-hidden />
         <AlertTitle>Si un compte existe déjà à cette adresse</AlertTitle>
         <AlertDescription>
-          Il sera rattaché à ce dossier : son mot de passe sera remplacé, ses sessions ouvertes seront fermées
-          et un lien pour définir un nouveau mot de passe sera envoyé à cette adresse, même si la case
-          ci-dessous est décochée.
+          Un compte créé en ligne à cette adresse est supprimé et remplacé par un compte neuf : le lien pour
+          définir le mot de passe est alors envoyé à cette adresse, même si la case ci-dessous est décochée.
+          Un compte du personnel, ou lié à un autre dossier ou à un pré-dossier en attente, n’est jamais
+          supprimé : l’accès est alors refusé avec la raison.
         </AlertDescription>
       </Alert>
       <div className="flex min-h-11 items-start gap-3 md:min-h-8">

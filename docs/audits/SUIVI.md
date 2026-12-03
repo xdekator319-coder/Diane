@@ -1,21 +1,24 @@
 # Diane — Suivi des constats d'audit
 
-> État au 3 décembre 2026, après la vague de correctifs et après les correctifs du contre-audit de sécurité.
+> État au 3 décembre 2026, après la vague de correctifs, les correctifs du contre-audit de sécurité et ceux de la
+> relecture indépendante de ce contre-audit.
 > Sources : [`AUDIT-SECURITE.md`](AUDIT-SECURITE.md) (S-01 à S-36), [`AUDIT-QUALITE.md`](AUDIT-QUALITE.md) (Q-01 à Q-43, F-01 à F-23),
-> [`CONTRE-AUDIT-SECURITE.md`](CONTRE-AUDIT-SECURITE.md) (relecture des correctifs, N-01 à N-16), [`RECETTE.md`](RECETTE.md) (essais dans le
-> navigateur).
+> [`CONTRE-AUDIT-SECURITE.md`](CONTRE-AUDIT-SECURITE.md) (relecture des correctifs, N-01 à N-16),
+> [`RELECTURE-CONTRE-AUDIT.md`](RELECTURE-CONTRE-AUDIT.md) (relecture des correctifs du contre-audit, R-01 à R-08),
+> [`RECETTE.md`](RECETTE.md) (essais dans le navigateur).
 
 ## Comment lire ce tableau
 
 - **Corrigé** : le correctif est dans le code et couvert par des tests automatisés (unitaires ou règles Firestore sur émulateur).
-  Le contre-audit de sécurité a relu la première vague de correctifs ; les correctifs qu'il a lui-même entraînés
-  (marqués « 2ᵉ passe ») n'ont pas été relus par un tiers à leur tour. L'audit de qualité n'a pas été rejoué.
+  Le contre-audit de sécurité a relu la première vague de correctifs ; une relecture indépendante a relu ceux du
+  contre-audit. Les correctifs entraînés par cette relecture (marqués « 3ᵉ passe ») n'ont pas été relus par un tiers
+  à leur tour. L'audit de qualité n'a pas été rejoué.
 - **Partiel** : le risque est réduit, une partie reste ouverte (précisée).
 - **Ouvert** : rien n'a changé dans le code.
 - **Organisme** : relève d'une décision ou d'une action du propriétaire de l'instance (console, contrat, politique).
 
 Décompte : sécurité 36 constats — 20 corrigés, 14 partiels, 2 à la charge de l'organisme ; contre-audit 16 constats —
-11 corrigés, 5 partiels ;
+12 corrigés, 4 partiels ; relecture 8 scénarios — 5 corrigés, 3 partiels ;
 qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F n'ont pas été traités un par un.
 
 ## Sécurité
@@ -62,17 +65,19 @@ qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F
 ### Contre-audit de sécurité (N-01 à N-16)
 
 Correctifs appliqués le 3 décembre 2026, couverts par des tests (API, règles sur émulateur, web) et rejoués dans le
-navigateur sur émulateurs. Ils n'ont pas été relus par un tiers.
+navigateur sur émulateurs. Une relecture indépendante ([`RELECTURE-CONTRE-AUDIT.md`](RELECTURE-CONTRE-AUDIT.md)) a
+jugé insuffisants ou contournables les correctifs de N-01 à N-05 : les lignes marquées « 3ᵉ passe » décrivent l'état
+après les correctifs de cette relecture (voir la section suivante).
 
 | N° | Constat | État | Précision |
 | :-- | :-- | :-- | :-- |
-| N-01 | Rattachement sans révocation ni réinitialisation | Corrigé | Reprise en main du compte à chaque liaison (« Accès au portail » et fusion) ; si une étape échoue, rien n'est lié. |
-| N-02 | « Identité vérifiée en personne » atteste la personne, pas le compte | Partiel | Fusion : rattachement seulement si le courriel vérifié du compte est celui de la fiche cible, sinon compte détaché. Validation d'un pré-dossier : les règles exigent que le courriel de la fiche soit celui du compte lié, et l'intervenant confirme l'adresse avec la personne ; il n'y a pas de preuve de contrôle du compte (code à usage unique). |
-| N-03 | Réservation en ligne sur un pré-dossier ; le rendez-vous suit la fusion | Corrigé autrement | Le cahier des charges prévoit un premier créneau dès la pré-demande : la réservation reste permise sur un pré-dossier, avec courriel vérifié, et sur un dossier actif seulement. À la fusion sans rattachement et au refus, les rendez-vous sont annulés et les créneaux libérés. |
-| N-04 | Messages et pièces d'un tiers injectés par la fusion | Corrigé | Sans rattachement : messages non déplacés, pièces masquées au portail ; messages écrits sans écrasement. |
-| N-05 | Consentement d'un tiers repris par la fusion | Corrigé | Repris seulement si le compte est rattaché. |
+| N-01 | Rattachement sans révocation ni réinitialisation | Corrigé (3ᵉ passe) | Un compte du portail existant n'est plus jamais réutilisé : il est supprimé et un compte neuf est créé à l'adresse de la fiche. La fusion ne lie plus de compte ; les règles refusent de valider un pré-dossier tant qu'un compte y est lié. |
+| N-02 | « Identité vérifiée en personne » atteste la personne, pas le compte | Corrigé (3ᵉ passe) | Plus aucun compte créé en ligne n'est lié à un dossier validé ou fusionné. Le seul chemin est « Créer l'accès au portail » : compte neuf, lien de définition du mot de passe envoyé à l'adresse de la fiche. La preuve reste le contrôle de cette boîte de courriel, pas un code remis en personne. |
+| N-03 | Réservation en ligne sur un pré-dossier ; le rendez-vous suit la fusion | Corrigé autrement (3ᵉ passe) | Le cahier des charges prévoit un premier créneau dès la pré-demande : la réservation reste permise sur un pré-dossier, avec courriel vérifié, et sur un dossier actif seulement. À la fusion, au refus et au retrait de l'accès d'un pré-dossier, les réservations en ligne sont toujours annulées et les créneaux libérés. |
+| N-04 | Messages et pièces d'un tiers injectés par la fusion | Corrigé (3ᵉ passe) | La fusion ne reprend jamais les messages ; les pièces reprises sont toujours masquées au portail et portent la mention « provenance non vérifiée ». Réserve : voir R-04 pour la validation directe d'un pré-dossier. |
+| N-05 | Consentement d'un tiers repris par la fusion | Corrigé (3ᵉ passe) | La fusion ne reprend jamais le consentement. Réserve : voir R-04 pour la validation directe d'un pré-dossier. |
 | N-06 | `clotures` ni effacée ni exportée | Corrigé | Un test compare la liste de l'API aux blocs des règles. |
-| N-07 | Épuisement des quotas Firestore | Partiel | Voir S-04. Un compte auto-inscrit qui a un pré-dossier peut encore écrire des entrées d'audit sans plafond. |
+| N-07 | Épuisement des quotas Firestore | Partiel | Voir S-04. Les fiches de pièces d'un pré-dossier sont plafonnées (R-06). Un compte auto-inscrit qui a un pré-dossier peut encore écrire des messages et des entrées d'audit sans plafond ; les lectures ne sont pas plafonnées. |
 | N-08 | Rappels pour des rendez-vous masqués | Corrigé | |
 | N-09 | Consentement « valide » sans pièce | Corrigé | Les règles exigent une pièce existante, non retirée, aux mêmes partages et à la même échéance ; une pièce citée ne peut être révoquée sans réécrire le résumé. Un résumé déjà stocké sans pièce n'est pas revalidé tant qu'il n'est pas réécrit. |
 | N-10 | Révocation ignorée si le champ est mal typé | Corrigé | |
@@ -82,6 +87,39 @@ navigateur sur émulateurs. Ils n'ont pas été relus par un tiers.
 | N-14 | Acceptation du fournisseur externe d'Ari | Corrigé | Enregistrée avec le fournisseur, la date et l'auteur ; caduque si le fournisseur change ; journal détaillé. |
 | N-15 | Adresse du compte du portail choisie librement | Corrigé | L'adresse est celle de la fiche ; dossiers non ouverts refusés ; référent notifié. |
 | N-16 | Points divers | Partiel | Faits : `modifiePar` n'est plus public, identifiant des clôtures imposé, `dossierId` du journal d'Ari vérifié, purge des comptes auto-inscrits sans dossier. Restent : fusion non atomique, archivage de la clôture non imposé à la réouverture. |
+
+### Relecture du contre-audit (R-01 à R-08)
+
+Correctifs appliqués le 3 décembre 2026 (3ᵉ passe). Principe : un compte du portail créé en ligne n'est jamais
+réutilisé ni lié par une fusion ou une validation ; l'accès s'ouvre toujours par un compte neuf créé à l'adresse de
+la fiche. Ces correctifs sont couverts par des tests ; ils n'ont pas été relus par un tiers.
+
+| N° | Scénario | État | Précision |
+| :-- | :-- | :-- | :-- |
+| R-01 | Validation directe d'un pré-dossier : compte lié sans reprise en main | Corrigé | Les règles refusent `pre_dossier` → `actif` ou `en_attente` tant qu'un compte est lié. L'écran de validation retire d'abord l'accès (compte supprimé, réservations en ligne annulées), valide, puis propose un compte neuf à l'adresse de la fiche. |
+| R-02 | La règle comparait un champ figé du profil, pas l'adresse du compte | Corrigé | Un jeton de bénéficiaire dont l'adresse diffère de celle du profil est refusé par les règles et par l'API ; l'application déconnecte la session et affiche un message. Limite : un jeton émis avant le changement d'adresse reste accepté jusqu'à son expiration (une heure au plus). |
+| R-03 | La reprise en main ne neutralisait pas les liens d'action, le second facteur ni les autres fournisseurs | Corrigé autrement | Le compte n'est plus repris : il est supprimé avec son profil, puis recréé (nouvel identifiant). Si la suppression échoue, rien n'est lié (réponse 503). Un compte d'authentification orphelin, sans profil, peut subsister après un échec partiel : il ne donne accès à rien. Réserve à lever : sur l'émulateur, un lien « mot de passe oublié » émis pour l'ancien compte reste utilisable sur le compte neuf créé à la même adresse (voir sous le tableau). |
+| R-04 | Compte rattaché : les contenus de l'auteur de la pré-demande entrent comme ceux de la personne | Partiel | Fusion : consentement et messages jamais repris, pièces masquées avec mention de provenance, réservations annulées. Validation directe d'un pré-dossier : les pièces déposées avec l'ancien compte sont masquées au portail au retrait de l'accès ; les messages et le consentement saisis en ligne restent dans le dossier, et l'écran demande à l'intervenant de les relire et de confirmer le consentement avec la personne. |
+| R-05 | Fusion : fichier d'une pièce de la cible écrasé avant le contrôle d'existence | Corrigé | Contrôle d'existence avant la copie ; fusion refusée au-delà de 40 pièces. |
+| R-06 | Fiches de pièces sans plafond sur un pré-dossier | Corrigé | Le titulaire d'un pré-dossier ne crée plus de fiche dans Firestore : l'API la crée au dépôt du fichier, plafond de 10 pièces. Le plafond n'est pas transactionnel. |
+| R-07 | « Accès au portail » bloqué par un compte non vérifié créé par un tiers | Partiel | Un compte créé en ligne à l'adresse de la fiche, vérifié ou non, est supprimé et remplacé. Reste un refus tant que ce compte porte un pré-dossier en attente : il faut d'abord refuser ou fusionner ce pré-dossier. |
+| R-08 | Points divers | Partiel | Faits : un pré-dossier ne peut plus être clos (seulement validé ou refusé), la route de retrait de l'accès existe, la purge des comptes auto-inscrits supprime le profil avant le compte, la fusion ne lie plus de compte (plus de courriel envoyé avant un échec). Restent : fusion non atomique, messages laissés par un compte retiré conservés dans le fil. |
+
+Constats de la recette sur émulateurs (voir [`RECETTE.md`](RECETTE.md)) :
+
+- **Lien « mot de passe oublié » antérieur au remplacement (R-03).** Sur l'émulateur d'authentification, un code de
+  réinitialisation émis pour l'ancien compte fixe le mot de passe du compte neuf créé à la même adresse : l'émulateur
+  rattache le code à l'adresse, pas à l'identifiant du compte. Le comportement du service réel n'a pas été vérifié.
+  Portée : ce code n'est envoyé qu'à l'adresse du compte, il faut donc avoir lu cette boîte de courriel (dans l'heure
+  qui précède, durée de vie du lien) ; quiconque lit cette boîte reçoit aussi le lien du compte neuf. À rejouer sur
+  un projet Firebase d'essai avant d'activer `autoInscription`.
+- **Budget des règles.** Deux écritures interdites (mise à jour d'un pré-dossier par son titulaire ; validation d'un
+  pré-dossier lié à un compte) sont refusées parce que l'évaluation atteint le plafond de 1 000 expressions, pas par
+  une condition explicite. Le refus tient, et les écritures légitimes rejouées passent (374 tests et recette), mais les
+  règles du dossier sont proches de leur budget : toute nouvelle condition doit être mesurée.
+
+La consigne de la relecture reste valable : garder `autoInscription` désactivé tant que ces correctifs n'ont pas été
+relus par un tiers et que R-02 et R-03 n'ont pas été rejoués contre le service d'authentification réel.
 
 Réserves du contre-audit laissées en l'état : S-02 (l'accueil change le référent de tout dossier ouvert : conforme à
 la matrice des rôles), S-06 (notification de type « tâche » sans lien vérifiable avec une tâche), S-26 (temps de
@@ -133,8 +171,9 @@ F-20 et F-21.
 
 ## Ce qui reste avant des données réelles
 
-1. Faire relire par un tiers les correctifs du contre-audit, en particulier le rattachement de compte et la fusion.
-   Tant que ce n'est pas fait, garder le module `autoInscription` désactivé : les scénarios les plus graves en dépendent.
+1. Faire relire par un tiers les correctifs de la relecture (3ᵉ passe) : suppression et recréation du compte du
+   portail, retrait de l'accès, fusion, concordance de l'adresse du jeton. Tant que ce n'est pas fait, garder le module
+   `autoInscription` désactivé : les scénarios les plus graves en dépendent.
 2. Journalisation d'audit côté serveur pour les actions sensibles (S-05).
 3. Décisions de l'organisme : S-30, S-32, purge de l'ancien commit par le support de GitHub (S-31), durées de conservation (S-13), choix du fournisseur d'Ari (S-11), Q-30.
 4. Mesures en production : CPU des tâches planifiées (Q-12), quotas Firestore (Q-01), envoi réel des courriels.

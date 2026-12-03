@@ -16,6 +16,17 @@ export const PLAFOND_OCTETS_JOUR_DOSSIER = 300 * 1024 * 1024;
 export const PLAFOND_FICHIERS_JOUR_PRE_DOSSIER = 10;
 export const PLAFOND_OCTETS_JOUR_PRE_DOSSIER = 40 * 1024 * 1024;
 
+/**
+ * Nombre total de fiches de pièces que la personne peut créer sur son pré-dossier (R-06), en plus des plafonds
+ * quotidiens : les fiches sont créées par l'API (`PUT /api/fichiers/…`), jamais par le client.
+ */
+export const PLAFOND_PIECES_PRE_DOSSIER = 10;
+/**
+ * Au-delà de ce nombre de pièces, la fusion d'un pré-dossier est refusée (R-06) : le pré-dossier doit être
+ * refusé, ses pièces ne sont pas déplacées dans le dossier réel.
+ */
+export const PLAFOND_PIECES_FUSION = 40;
+
 /** Statuts de dossier sur lesquels aucun fichier ne peut plus être déposé (N-11). */
 export const STATUTS_DOSSIER_SANS_DEPOT = ['clos', 'refuse', 'archive'] as const;
 

@@ -167,14 +167,6 @@ export class Identite {
     return this.modifier(uid, { desactive, revoquerJetons: desactive });
   }
 
-  /**
-   * Prise de possession (N-01) : mot de passe remplacé par une valeur aléatoire forte (inconnue de tous) et
-   * jetons de rafraîchissement révoqués, en une seule sous-requête.
-   */
-  reinitialiserAcces(uid: string): Promise<void> {
-    return this.modifier(uid, { motDePasse: motDePasseAleatoire(), revoquerJetons: true });
-  }
-
   revoquerJetons(uid: string): Promise<void> {
     return this.modifier(uid, { revoquerJetons: true });
   }

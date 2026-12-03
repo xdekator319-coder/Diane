@@ -385,4 +385,20 @@ describe('S-27 / N-16 : purge des comptes auto-inscrits sans dossier', () => {
     expect(b2.comptesPurges).toBe(2);
     expect(sim.collection('utilisateurs')).toHaveLength(0);
   });
+
+  it('R-08 : profil supprimé AVANT le compte ; un échec ne laisse jamais un profil sans compte', async () => {
+    auto('a-vieux');
+    sim.suppressionEnEchec = true;
+    const b = await tacheEntretien(env);
+    expect(b.erreurs.length).toBeGreaterThan(0);
+    // Le profil est déjà supprimé ; le compte restant n'ouvre plus rien (aucun profil).
+    expect(sim.lire('utilisateurs/a-vieux')).toBeNull();
+    expect(sim.comptes.has('a-vieux')).toBe(true);
+    const commit = sim.appels.findIndex(
+      (a) => a.url.endsWith(':commit') && JSON.stringify(a.corps).includes('utilisateurs/a-vieux'),
+    );
+    const suppression = sim.appels.findIndex((a) => a.url.endsWith('accounts:delete'));
+    expect(commit).toBeGreaterThanOrEqual(0);
+    expect(suppression).toBeGreaterThan(commit);
+  });
 });

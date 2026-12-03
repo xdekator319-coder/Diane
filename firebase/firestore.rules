@@ -11,8 +11,8 @@ rules_version = '2';
 // Structure : chaque règle calcule UNE fois le profil de l'appelant (`profil()`) puis le transmet (`p`) aux
 // fonctions de capacité. Cela borne le nombre d'expressions évaluées (limite de 1 000 par requête) et le nombre
 // de lectures get() (utilisateurs/{uid}, config/securite, config/portail, dossier parent ; s'y ajoutent, au cas par
-// cas, les profils equipe/{uid} vérifiés, la pièce de consentement citée (N-09) et le compte lié validé (N-02) :
-// toujours sous la limite de 10 par requête simple, 20 par lot).
+// cas, les profils equipe/{uid} vérifiés et la pièce de consentement citée (N-09) : toujours sous la limite de
+// 10 par requête simple, 20 par lot).
 // =============================================================================
 
 service cloud.firestore {
@@ -52,9 +52,22 @@ service cloud.firestore {
         || securite().get('mfaObligatoire', true) == false;
     }
 
+    // R-02 / R-03 : un bénéficiaire n'agit que si le courriel de son jeton est celui de son profil
+    // (utilisateurs/{uid}.courriel, écrit par l'API en minuscules sans espaces), casse ignorée. Un compte dont
+    // l'adresse a été changée côté Firebase (changement ou récupération d'adresse, hors API) perd tout droit
+    // jusqu'à ce que l'API remette les deux en accord. Courriel absent du jeton ou du profil : refus. Aucune
+    // lecture de plus (le profil est déjà lu) ; n'est évalué que pour le rôle bénéficiaire.
+    function courrielConcordant(u) {
+      let c = u.get('courriel', '');
+      return c is string && c != ''
+        && request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').lower() == c.lower();
+    }
+
     // Profil effectif de l'appelant :
     // - role : rôle du document SI le compte est actif, que le claim concorde et (personnel) que le 2FA est
-    //   satisfait ; sinon 'refuse' (aucune capacité). Le bénéficiaire n'a pas de 2FA exigé.
+    //   satisfait, (bénéficiaire) que le courriel du jeton est celui du profil ; sinon 'refuse' (aucune capacité).
+    //   Le bénéficiaire n'a pas de 2FA exigé.
     // - perm : permissions granulaires (admin) ; poles ; dossierId (bénéficiaire).
     // Non connecté ou sans document utilisateurs/{uid} : l'évaluation échoue => refus.
     function profil() {
@@ -67,7 +80,8 @@ service cloud.firestore {
             || request.auth.token.get('auth_time', 0) * 1000 > u.jetonsValidesApres.toMillis() - 1000);
       let valide = concordant
         && (r == 'beneficiaire'
-            || (r in ['superadmin', 'admin', 'intervenant', 'accueil', 'benevole'] && mfaOk()));
+            ? courrielConcordant(u)
+            : (r in ['superadmin', 'admin', 'intervenant', 'accueil', 'benevole'] && mfaOk()));
       return {
         'uid': request.auth.uid,
         'role': valide ? r : 'refuse',
@@ -306,6 +320,9 @@ service cloud.firestore {
     // N-07 : plus aucune lecture anonyme (épuisement du quota de lectures, `modifiePar` exposé) ; les pages non
     // connectées passent par l'API (`GET /api/public/config`, avec cache). Les get() internes des règles
     // (portail(), securite()) ne dépendent pas de cette règle.
+    // N-16 (réserve maintenue) : `securite` et `ari` restent lisibles par un bénéficiaire, car le portail s'en sert
+    // (`securite.verrouillageInactiviteMin` : verrouillage de session de CoquillePortail ; `ari.actif` et
+    // `ari.audiences` : capacité `ari.utiliser` de la bulle Ari du portail). `modifiePar` y reste donc lisible.
     // =========================================================================
     match /config/{nom} {
       allow get: if connecte() && nom in ['portail', 'organisme', 'securite', 'ari'];
@@ -564,16 +581,29 @@ service cloud.firestore {
           && !('revocation' in k.data)
           && k.data.partageEquipe == c.partageEquipe
           && k.data.partagePartenaires == c.partagePartenaires
-          && k.data.get('valideJusquau', null) == c.get('expireLe', null);
+          && k.data.get('valideJusquau', null) == c.get('expireLe', null)
+          && pieceNonEchue(k.data.get('valideJusquau', null));
       }
 
-      // N-02 (validation sans fusion) : un pré-dossier lié à un compte du portail (`beneficiaireUid`) ne devient
-      // `actif` ou `en_attente` que si le courriel de ce compte (utilisateurs/{uid}.courriel) est celui de la fiche
-      // après l'écriture : l'intervenant qui valide la fiche valide aussi l'adresse du compte. Sinon, retirer d'abord
-      // l'accès au portail (API). Compte absent : get() rend null, l'évaluation échoue => refus. Un get() de plus.
-      function compteConcordant(a, n) {
-        return n.coordonnees.get('courriel', '')
-          == get(/databases/$(database)/documents/utilisateurs/$(a.beneficiaireUid)).data.courriel;
+      // N-09 (réserve) : pas de résumé « valide » sur une pièce dont la date `valideJusquau` (AAAA-MM-JJ, incluse,
+      // dans le fuseau de l'organisme) est dépassée. Les règles ne connaissent pas ce fuseau : la pièce est tenue
+      // pour échue 36 h après minuit UTC de cette date (fin du jour civil dans tout fuseau, jusqu'à UTC−12). Pour
+      // un organisme à UTC−5, il reste donc 7 à 8 h (heure de Toronto) après l'échéance où la remise à
+      // « valide » passe encore ; la tâche quotidienne de l'API la remet ensuite à `expire`. Date impossible : refus.
+      function pieceNonEchue(v) {
+        return v == null
+          || request.time < timestamp.date(int(v[0:4]), int(v[5:7]), int(v[8:10])) + duration.value(36, 'h');
+      }
+
+      // R-01 / R-02 (validation sans fusion) : un pré-dossier encore lié à un compte du portail
+      // (`beneficiaireUid` non nul) ne devient JAMAIS `actif` ni `en_attente` par un client : ce compte a été créé
+      // par qui a rempli la pré-demande (mot de passe, sessions, liens d'action), rien ne prouve que c'est la
+      // personne. Le web appelle d'abord `POST /api/portail/acces/retrait` (l'API supprime le compte et remet
+      // `beneficiaireUid` à null), valide ensuite, puis rouvre le portail par « Accès au portail » (compte neuf).
+      // Le refus (`pre_dossier` → `refuse`) reste permis avec un compte lié. Aucune lecture.
+      function preDossierSansCompte(a, n) {
+        return !(a.statut == 'pre_dossier' && n.statut in ['actif', 'en_attente'])
+          || a.get('beneficiaireUid', null) == null;
       }
 
       // Structures imbriquées (S-16) : validées à la création et, en mise à jour, seulement si modifiées
@@ -708,11 +738,14 @@ service cloud.firestore {
       // Pilotage d'un dossier OUVERT (Q-20) : jamais de retour à `pre_dossier` ; `clos` exige une clôture
       // posée dans la même écriture ; `archive` seulement depuis `clos` (voir modificationDossierFige) ;
       // `refuse` seulement depuis `pre_dossier` ; aucun `archiveLe` posé sur un dossier ouvert.
+      // R-08 : `clos` seulement depuis `actif` ou `en_attente` (un pré-dossier clos puis rouvert contournerait
+      // preDossierSansCompte) : un pré-dossier ne sort que vers `actif`, `en_attente` (sans compte lié) ou `refuse`.
       function pilotageValide(a, n, ch) {
         return (!ch.hasAny(['statut'])
                 || (n.statut in ['actif', 'en_attente']
                     || (n.statut == 'refuse' && a.statut == 'pre_dossier')
-                    || (n.statut == 'clos' && ch.hasAny(['cloture']) && 'cloture' in n)))
+                    || (n.statut == 'clos' && a.statut in ['actif', 'en_attente']
+                        && ch.hasAny(['cloture']) && 'cloture' in n)))
           && (!ch.hasAny(['archiveLe']) || !('archiveLe' in n))
           && (!ch.hasAny(['ouvertLe']) || !('ouvertLe' in n) || n.ouvertLe == request.time)
           && (!ch.hasAny(['cloture']) || !('cloture' in n) || (
@@ -767,8 +800,7 @@ service cloud.firestore {
           && dossierCoherent(n)
           && structuresValides(n, a, ch)
           && (!ch.hasAny(['consentement']) || consentementAdosse(n))
-          && (!(a.statut == 'pre_dossier' && n.statut in ['actif', 'en_attente'] && a.beneficiaireUid is string)
-              || compteConcordant(a, n))
+          && preDossierSansCompte(a, n)
           && (!ch.hasAny(['equipeIds', 'referentId']) || equipeModifiee(a, n))
           && (ouvert(a)
               ? ((!ch.hasAny(champsIdentite()) || peutFiche)
@@ -992,10 +1024,14 @@ service cloud.firestore {
         function sansChampsApi(n) {
           return !n.keys().hasAny(['fichier', 'alertesEnvoyees', 'alertesPour', 'sha256', 'fusionDepuis']);
         }
+        // R-06 : le titulaire ne crée une fiche que sur un dossier `actif` ou `en_attente` ; sur un pré-dossier,
+        // la fiche d'une nouvelle pièce est créée par l'API (nombre plafonné). Le titulaire ne modifie jamais une
+        // fiche (voir maj) : fournir une pièce demandée passe par l'API (PUT /api/fichiers/…), sur tout dossier ouvert.
         function creation(p, d, n) {
           return ouvert(d) && valide(n) && auditCreation(n) && sansChampsApi(n)
             && ((estPersonnel(p) && ecritureClasse(p, d, n.sensibilite) && n.origine == 'equipe')
                 || (proprietaire(p, d)
+                    && d.get('statut', 'actif') in ['actif', 'en_attente']
                     && moduleActif('depotPieces')
                     && n.origine == 'portail'
                     && n.visiblePortail == true

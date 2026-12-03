@@ -207,6 +207,8 @@ export async function appelApi<S extends z.ZodType = z.ZodUnknown>(
 /**
  * Téléverse le contenu d'un fichier pour un document de métadonnées existant
  * (`PUT /api/fichiers/:dossierId/:documentId`, corps brut, 15 Mo max).
+ * `entetesPiece` : en-têtes de création de la fiche par l'API (nouvelle pièce du portail sur un pré-dossier,
+ * R-06 : `ENTETE_PIECE_NOM`, `ENTETE_PIECE_CATEGORIE`).
  * @throws {ErreurApi}
  */
 export async function televerserFichier(
@@ -215,8 +217,10 @@ export async function televerserFichier(
   blob: Blob,
   nom?: string,
   signal?: AbortSignal,
+  entetesPiece?: Record<string, string>,
 ): Promise<ReponseTeleversement> {
   const entetes: Record<string, string> = {
+    ...entetesPiece,
     'Content-Type': blob.type || 'application/octet-stream',
   };
   const nomFichier = nom ?? (blob instanceof File ? blob.name : undefined);

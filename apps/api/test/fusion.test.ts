@@ -1,15 +1,20 @@
-import { cleR2Fichier } from '@diane/shared';
+import { cleR2Fichier, PLAFOND_PIECES_FUSION } from '@diane/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { Env } from '../src/env';
 import { app } from '../src/app';
-import { HorodatageFs } from '../src/lib/firestore';
-import { fusionnerResumesConsentement, MAX_PIECES_PAR_APPEL } from '../src/routes/fusion';
+import { MAX_PIECES_PAR_APPEL } from '../src/routes/fusion';
 import { jetonId, requeteJson, Simulateur } from './simulateur';
 
 let sim: Simulateur;
 let env: Env;
 const NB_PIECES = MAX_PIECES_PAR_APPEL + 2;
+const CONSENTEMENT_CIBLE = {
+  statut: 'valide',
+  partageEquipe: true,
+  partagePartenaires: true,
+  expireLe: '2027-06-01',
+};
 
 async function fusionner(
   uid: string,
@@ -24,26 +29,37 @@ async function fusionner(
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
 
+/** Appels successifs jusqu'à `termine: true` (au plus 10). */
+async function fusionComplete(uid = 'sup1') {
+  for (let i = 0; i < 10; i++) {
+    const r = await fusionner(uid);
+    if (r.status !== 200 || r.json.termine === true) return r;
+  }
+  throw new Error('fusion non terminée');
+}
+
 beforeEach(async () => {
   sim = new Simulateur().installer();
   env = await sim.env();
   sim.utilisateur('acc1', { role: 'accueil' });
   sim.utilisateur('sup1', { role: 'superadmin' });
   sim.utilisateur('int2', { role: 'intervenant' });
-  sim.utilisateur('ben1', { role: 'beneficiaire', dossierId: 'pre1' });
+  // Compte du pré-dossier : adresse vérifiée, identique à celle de la fiche cible (ancien cas « rattaché »).
+  sim.utilisateur('ben1', { role: 'beneficiaire', dossierId: 'pre1', origine: 'auto_inscription' });
   sim.poser('dossiers/pre1', {
     numero: 'D-2026-PRE',
     statut: 'pre_dossier',
     canal: 'portail',
     beneficiaireUid: 'ben1',
     equipeIds: [],
+    consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false, pieceId: 'k1' },
   });
   sim.poser('dossiers/cib1', {
     numero: 'D-2024-CIBLE',
     statut: 'actif',
     equipeIds: ['int1'],
     coordonnees: { courriel: 'ben1@exemple.test' },
-    consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: true, expireLe: '2027-06-01' },
+    consentement: CONSENTEMENT_CIBLE,
   });
   for (let i = 0; i < NB_PIECES; i++) {
     const avecFichier = i % 3 === 0;
@@ -60,6 +76,7 @@ beforeEach(async () => {
   sim.poser('dossiers/pre1/consentements/k1', { versionTexte: '1.0', partageEquipe: true });
   sim.poser('dossiers/pre1/evaluations/e1', { type: 'initiale', autoEvaluation: true });
   sim.poser('dossiers/pre1/evaluations/e2', { type: 'suivi', autoEvaluation: false });
+  // Rendez-vous posé par l'équipe sur le pré-dossier.
   sim.poser('rendezVous/r1', {
     dossierId: 'pre1',
     dossierNumero: 'D-2026-PRE',
@@ -69,14 +86,10 @@ beforeEach(async () => {
   });
   sim.poser('dossiers/pre1/foyer/f1', { prenom: 'Membre', lien: 'enfant' });
   sim.poser('dossiers/pre1/messages/m1', { texte: 'Bonjour', auteurId: 'ben1' });
-  sim.poser('dossiers/pre1', {
-    ...sim.lire('dossiers/pre1')!,
-    consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false },
-  });
 });
 
 describe('POST /api/portail/fusion', () => {
-  it('fusionne en plusieurs appels si nécessaire, puis devient idempotente', async () => {
+  it('fusionne en plusieurs appels, sans jamais lier le compte, puis devient idempotente', async () => {
     const r1 = await fusionner('sup1');
     expect(r1).toEqual({
       status: 200,
@@ -85,7 +98,7 @@ describe('POST /api/portail/fusion', () => {
         documentsDeplaces: MAX_PIECES_PAR_APPEL,
         termine: false,
         rendezVousAnnules: 0,
-        rendezVousRepris: 0,
+        compteSupprime: false,
       },
     });
     expect(sim.lire('dossiers/pre1')?.statut).toBe('pre_dossier');
@@ -95,174 +108,152 @@ describe('POST /api/portail/fusion', () => {
       ok: true,
       documentsDeplaces: 2,
       termine: true,
-      compteRattache: true,
       rendezVousAnnules: 0,
-      rendezVousRepris: 0,
+      compteSupprime: true,
     });
 
-    // Pièces et fichiers déplacés.
+    // Pièces et fichiers déplacés, masqués au portail, avec mention de provenance (R-04).
     expect(sim.collection('dossiers/pre1/documents')).toHaveLength(0);
-    expect(sim.collection('dossiers/cib1/documents')).toHaveLength(NB_PIECES);
+    const pieces = sim.collection('dossiers/cib1/documents').map((c) => sim.lire(c)!);
+    expect(pieces).toHaveLength(NB_PIECES);
+    for (const p of pieces) {
+      expect(p).toMatchObject({ visiblePortail: false, fusionDepuis: 'pre1' });
+      expect(String(p.description)).toContain('provenance non vérifiée');
+    }
     const cles = [...sim.r2.objets.keys()];
     expect(cles.every((k) => k.startsWith('dossiers/cib1/'))).toBe(true);
     expect(cles).toHaveLength(Math.ceil(NB_PIECES / 3));
 
-    // Consentement et besoins exprimés recopiés (pas l'évaluation de suivi).
-    expect(sim.lire('dossiers/cib1/consentements/k1')).toMatchObject({ fusionDepuis: 'pre1' });
+    // R-04 : consentement et messages laissés dans le pré-dossier ; résumé de la cible intact.
+    expect(sim.lire('dossiers/cib1/consentements/k1')).toBeNull();
+    expect(sim.lire('dossiers/pre1/consentements/k1')).not.toBeNull();
+    expect(sim.lire('dossiers/cib1')?.consentement).toEqual(CONSENTEMENT_CIBLE);
+    expect(sim.collection('dossiers/cib1/messages')).toHaveLength(0);
+    expect(sim.lire('dossiers/pre1/messages/m1')).toMatchObject({ texte: 'Bonjour' });
+
+    // Besoins exprimés et foyer recopiés (pas l'évaluation de suivi).
     expect(sim.lire('dossiers/cib1/evaluations/e1')).toMatchObject({ autoEvaluation: true });
     expect(sim.lire('dossiers/cib1/evaluations/e2')).toBeNull();
-
-    // Q-07 : foyer recopié, messages déplacés.
     expect(sim.lire('dossiers/cib1/foyer/f1')).toMatchObject({ fusionDepuis: 'pre1' });
-    expect(sim.lire('dossiers/cib1/messages/m1')).toMatchObject({ texte: 'Bonjour', fusionDepuis: 'pre1' });
-    expect(sim.collection('dossiers/pre1/messages')).toHaveLength(0);
-    // Q-06 : le résumé de consentement le plus restrictif l'emporte.
-    expect(sim.lire('dossiers/cib1')?.consentement).toEqual({
-      statut: 'valide',
-      partageEquipe: true,
-      partagePartenaires: false,
-      expireLe: '2027-06-01',
-      // N-09 : la pièce recopiée fonde le résumé.
-      pieceId: 'k1',
-    });
 
-    // S-01 b : adresse vérifiée identique à celle de la cible → compte rattaché.
-    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBe('ben1');
-    expect(sim.lire('utilisateurs/ben1')?.dossierId).toBe('cib1');
-    expect(sim.lire('rendezVous/r1')).toMatchObject({ dossierId: 'cib1', dossierNumero: 'D-2024-CIBLE' });
+    // R-03 : aucun compte lié à la cible ; compte du pré-dossier supprimé (profil et authentification),
+    // sans réinitialisation ni lien envoyé.
+    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBeUndefined();
+    expect(sim.lire('utilisateurs/ben1')).toBeNull();
+    expect(sim.comptes.has('ben1')).toBe(false);
+    expect(sim.liensEnvoyes).toEqual([]);
+
+    // Rendez-vous de l'équipe : rattaché à la cible (sans compte : détaché), visibilité conservée.
+    expect(sim.lire('rendezVous/r1')).toMatchObject({
+      dossierId: 'cib1',
+      dossierNumero: 'D-2024-CIBLE',
+      beneficiaireUid: null,
+      visiblePortail: true,
+    });
     const pre = sim.lire('dossiers/pre1')!;
     expect(pre).toMatchObject({ statut: 'refuse', fusionneVers: 'cib1' });
     expect(pre.beneficiaireUid).toBeUndefined();
-    expect(sim.collection('audit').length).toBeGreaterThanOrEqual(2);
-
-    // N-01 : compte repris en main dans la même opération.
-    expect(sim.comptes.get('ben1')).toMatchObject({ motsDePasseModifies: 1 });
-    expect(sim.comptes.get('ben1')?.validSince).toBeDefined();
-    expect(sim.lire('utilisateurs/ben1')?.jetonsValidesApres).toBeInstanceOf(HorodatageFs);
-    expect(sim.liensEnvoyes).toEqual(['ben1@exemple.test']);
+    const audits = sim.collection('audit').map((c) => String(sim.lire(c)!.details));
+    expect(audits.filter((d) => d.includes('compte du portail supprimé'))).toHaveLength(2);
 
     expect((await fusionner('sup1')).json).toEqual({
       ok: true,
       documentsDeplaces: 0,
       termine: true,
       rendezVousAnnules: 0,
-      rendezVousRepris: 0,
+      compteSupprime: false,
     });
   });
 
-  it('S-01 c : l’accueil ne peut pas fusionner (pilotage de la cible requis)', async () => {
-    const r = await fusionner('acc1');
-    expect(r.status).toBe(403);
-    expect(sim.collection('dossiers/cib1/documents')).toHaveLength(0);
+  it('R-04 : cible déjà liée à un compte → compte de la cible conservé, rendez-vous de l’équipe rattachés', async () => {
+    sim.poser('dossiers/cib1', { ...sim.lire('dossiers/cib1')!, beneficiaireUid: 'ben-cible' });
+    expect((await fusionComplete()).json).toMatchObject({ termine: true, compteSupprime: true });
+    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBe('ben-cible');
+    expect(sim.lire('rendezVous/r1')).toMatchObject({ dossierId: 'cib1', beneficiaireUid: 'ben-cible' });
   });
 
-  it('S-01 b : adresse différente ou non vérifiée → compte détaché, rendez-vous masqués au portail', async () => {
-    sim.comptes.get('ben1')!.emailVerified = false;
-    await fusionner('sup1');
-    const r = await fusionner('sup1');
-    expect(r.json).toMatchObject({ termine: true, compteRattache: false });
-    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBeUndefined();
-    expect(sim.lire('utilisateurs/ben1')?.dossierId).toBeUndefined();
-    expect(sim.lire('rendezVous/r1')).toMatchObject({
-      dossierId: 'cib1',
-      beneficiaireUid: null,
+  it('pièce posée par l’équipe : masquée, sans mention de provenance', async () => {
+    sim.poser('dossiers/pre1/documents/p0', {
+      nom: 'Pièce de l’équipe',
+      sensibilite: 'administratif',
+      origine: 'equipe',
+      visiblePortail: true,
+      statut: 'demande',
+      description: 'Demandée à l’accueil',
+    });
+    await fusionComplete();
+    expect(sim.lire('dossiers/cib1/documents/p0')).toMatchObject({
       visiblePortail: false,
+      description: 'Demandée à l’accueil',
     });
-    expect(sim.collection('audit').some((x) => String(sim.lire(x)?.details).includes('détaché'))).toBe(true);
   });
 
-  it('N-02 : adresse vérifiée mais différente de la fiche → détaché, même avec une attestation du personnel', async () => {
-    sim.comptes.get('ben1')!.email = 'autre@exemple.test';
-    const corps = { preDossierId: 'pre1', dossierCibleId: 'cib1', identiteVerifieeEnPersonne: true };
-    await fusionner('sup1', corps);
-    expect((await fusionner('sup1', corps)).json).toMatchObject({ termine: true, compteRattache: false });
-    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBeUndefined();
-    expect(sim.lire('rendezVous/r1')?.beneficiaireUid).toBeNull();
-    // Aucune reprise d'un compte qui n'est pas lié.
-    expect(sim.comptes.get('ben1')?.motsDePasseModifies).toBeUndefined();
-    expect(sim.liensEnvoyes).toEqual([]);
-    expect(sim.lire('utilisateurs/ben1')?.jetonsValidesApres).toBeUndefined();
-  });
-
-  it('N-02 : comparaison sans casse ni espaces avec le courriel de la fiche', async () => {
-    sim.poser('dossiers/cib1', {
-      ...sim.lire('dossiers/cib1')!,
-      coordonnees: { courriel: '  BEN1@Exemple.TEST ' },
-    });
-    await fusionner('sup1');
-    expect((await fusionner('sup1')).json).toMatchObject({ compteRattache: true });
-    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBe('ben1');
-  });
-
-  it('N-02 : fiche cible sans courriel → détaché', async () => {
-    const { coordonnees: _c, ...sansCourriel } = sim.lire('dossiers/cib1')!;
-    sim.poser('dossiers/cib1', sansCourriel);
-    await fusionner('sup1');
-    expect((await fusionner('sup1')).json).toMatchObject({ compteRattache: false });
-  });
-
-  for (const [panne, libelle] of [
-    ['motDePasseEnEchec', 'remplacement du mot de passe'],
-    ['lienEnEchec', 'envoi du lien'],
-  ] as const) {
-    it(`N-01 : échec de l’étape « ${libelle} » → rien n’est lié`, async () => {
-      await fusionner('sup1');
-      sim[panne] = true;
-      const r = await fusionner('sup1');
-      expect(r.status).toBe(503);
-      expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBeUndefined();
-      expect(sim.lire('utilisateurs/ben1')).toMatchObject({ dossierId: 'pre1' });
-      expect(sim.lire('utilisateurs/ben1')?.jetonsValidesApres).toBeUndefined();
-      expect(sim.lire('dossiers/pre1')?.statut).toBe('pre_dossier');
-      expect(sim.lire('rendezVous/r1')?.dossierId).toBe('pre1');
-      // Rappel une fois le service rétabli : la fusion se termine normalement.
-      sim[panne] = false;
-      expect((await fusionner('sup1')).json).toMatchObject({ termine: true, compteRattache: true });
-    });
-  }
-
-  it('N-04, N-05 : compte détaché → messages et consentement laissés, pièces masquées au portail', async () => {
-    sim.comptes.get('ben1')!.emailVerified = false;
-    await fusionner('sup1');
-    await fusionner('sup1');
-    expect(sim.lire('dossiers/pre1/messages/m1')).toMatchObject({ texte: 'Bonjour' });
-    expect(sim.collection('dossiers/cib1/messages')).toHaveLength(0);
-    const pieces = sim.collection('dossiers/cib1/documents').map((c) => sim.lire(c)!);
-    expect(pieces).toHaveLength(NB_PIECES);
-    expect(pieces.every((p) => p.visiblePortail === false && p.fusionDepuis === 'pre1')).toBe(true);
-    expect(sim.lire('dossiers/cib1/consentements/k1')).toBeNull();
-    expect(sim.lire('dossiers/pre1/consentements/k1')).not.toBeNull();
-    expect(sim.lire('dossiers/cib1')?.consentement).toEqual({
+  it('R-05 : identifiant déjà présent dans la cible → recopiée sous un identifiant neuf, rien n’est écrasé', async () => {
+    const pieceCible = {
+      nom: 'Pièce de la cible',
+      sensibilite: 'administratif',
+      origine: 'equipe',
+      visiblePortail: true,
       statut: 'valide',
-      partageEquipe: true,
-      partagePartenaires: true,
-      expireLe: '2027-06-01',
+      fichier: { mime: 'application/pdf', taille: 9 },
+    };
+    sim.poser('dossiers/cib1/documents/p0', pieceCible);
+    await sim.r2.put(cleR2Fichier('cib1', 'p0'), '%PDF-CIBLE');
+    expect((await fusionComplete()).json).toMatchObject({ termine: true });
+    expect(sim.lire('dossiers/cib1/documents/p0')).toMatchObject(pieceCible);
+    expect(new TextDecoder().decode(sim.r2.objets.get(cleR2Fichier('cib1', 'p0'))!.octets)).toBe(
+      '%PDF-CIBLE',
+    );
+    const copies = sim
+      .collection('dossiers/cib1/documents')
+      .map((c) => ({ id: c.split('/').pop()!, d: sim.lire(c)! }))
+      .filter((x) => x.d.nom === 'Pièce fictive 0');
+    expect(copies).toHaveLength(1);
+    expect(copies[0]!.id).not.toBe('p0');
+    expect(sim.r2.objets.has(cleR2Fichier('cib1', copies[0]!.id))).toBe(true);
+    expect(sim.collection('dossiers/cib1/documents')).toHaveLength(NB_PIECES + 1);
+  });
+
+  it(`R-06 : plus de ${PLAFOND_PIECES_FUSION} pièces → 422, rien n’est déplacé ; au plafond → accepté`, async () => {
+    for (let i = NB_PIECES; i <= PLAFOND_PIECES_FUSION; i++) {
+      sim.poser(`dossiers/pre1/documents/p${i}`, {
+        nom: `Pièce ${i}`,
+        sensibilite: 'administratif',
+        origine: 'portail',
+        visiblePortail: true,
+        statut: 'depose',
+      });
+    }
+    const r = await fusionner('sup1');
+    expect(r.status).toBe(422);
+    expect(String((r.json.erreur as { message: string }).message)).toContain('Refusez le pré-dossier');
+    expect(sim.collection('dossiers/cib1/documents')).toHaveLength(0);
+    expect(sim.lire('dossiers/pre1')?.statut).toBe('pre_dossier');
+    sim.docs.delete(`dossiers/pre1/documents/p${PLAFOND_PIECES_FUSION}`);
+    expect((await fusionner('sup1')).status).toBe(200);
+  });
+
+  it('N-04 : rattrapage des pièces déplacées visibles par une version antérieure', async () => {
+    sim.poser('dossiers/cib1/documents/ancienne', {
+      nom: 'Déplacée auparavant',
+      sensibilite: 'administratif',
+      origine: 'portail',
+      visiblePortail: true,
+      statut: 'depose',
+      fusionDepuis: 'pre1',
     });
-    // Foyer et besoins exprimés restent recopiés (saisis par l'équipe ou sans effet d'accès).
-    expect(sim.lire('dossiers/cib1/foyer/f1')).toMatchObject({ fusionDepuis: 'pre1' });
+    await fusionComplete();
+    expect(sim.lire('dossiers/cib1/documents/ancienne')?.visiblePortail).toBe(false);
   });
 
-  it('N-04 : compte devenu non rattachable entre deux appels → pièces déjà déplacées masquées', async () => {
-    await fusionner('sup1');
-    const deplacees = sim.collection('dossiers/cib1/documents').map((c) => sim.lire(c)!);
-    expect(deplacees.every((p) => p.visiblePortail === true)).toBe(true);
-    sim.comptes.get('ben1')!.email = 'autre@exemple.test';
-    expect((await fusionner('sup1')).json).toMatchObject({ compteRattache: false });
-    const pieces = sim.collection('dossiers/cib1/documents').map((c) => sim.lire(c)!);
-    expect(pieces).toHaveLength(NB_PIECES);
-    expect(pieces.every((p) => p.visiblePortail === false)).toBe(true);
-  });
-
-  it('N-04 : un message déjà présent dans la cible n’est jamais écrasé', async () => {
+  it('un message de la cible n’est jamais touché', async () => {
     sim.poser('dossiers/cib1/messages/m1', { texte: 'Message de l’équipe', auteurId: 'int1' });
-    await fusionner('sup1');
-    expect((await fusionner('sup1')).status).toBe(409);
+    expect((await fusionComplete()).json).toMatchObject({ termine: true });
     expect(sim.lire('dossiers/cib1/messages/m1')).toMatchObject({ texte: 'Message de l’équipe' });
     expect(sim.lire('dossiers/pre1/messages/m1')).toMatchObject({ texte: 'Bonjour' });
-    expect(sim.lire('dossiers/pre1')?.statut).toBe('pre_dossier');
   });
 
-  describe('N-03 : rendez-vous réservés en ligne', () => {
+  describe('N-03, R-04 : rendez-vous réservés en ligne', () => {
     beforeEach(() => {
       sim.poser('rendezVous/r2', {
         dossierId: 'pre1',
@@ -277,14 +268,8 @@ describe('POST /api/portail/fusion', () => {
       sim.poser('creneaux/c1', { statut: 'reserve', rendezVousId: 'r2', intervenantId: 'int1' });
     });
 
-    it('compte détaché → réservation annulée, créneau libéré, intervenant prévenu', async () => {
-      sim.comptes.get('ben1')!.emailVerified = false;
-      await fusionner('sup1');
-      expect((await fusionner('sup1')).json).toMatchObject({
-        compteRattache: false,
-        rendezVousAnnules: 1,
-        rendezVousRepris: 0,
-      });
+    it('toujours annulée (même adresse vérifiée identique), créneau libéré, intervenant prévenu', async () => {
+      expect((await fusionComplete()).json).toMatchObject({ rendezVousAnnules: 1, compteSupprime: true });
       expect(sim.lire('rendezVous/r2')).toMatchObject({
         statut: 'annule',
         dossierId: 'pre1',
@@ -296,52 +281,71 @@ describe('POST /api/portail/fusion', () => {
       expect(creneau.rendezVousId).toBeUndefined();
       const notes = sim.collection('notifications').map((c) => sim.lire(c)!);
       expect(notes.some((n) => n.destinataireId === 'int1' && n.lien === '/agenda/')).toBe(true);
-      // Le rendez-vous posé par l'équipe suit la cible, masqué.
-      expect(sim.lire('rendezVous/r1')).toMatchObject({ dossierId: 'cib1', visiblePortail: false });
+      // Le rendez-vous posé par l'équipe suit la cible.
+      expect(sim.lire('rendezVous/r1')).toMatchObject({ dossierId: 'cib1' });
     });
 
-    it('compte rattaché → réservation reprise sur la cible', async () => {
-      await fusionner('sup1');
-      expect((await fusionner('sup1')).json).toMatchObject({
-        compteRattache: true,
-        rendezVousAnnules: 0,
-        rendezVousRepris: 1,
-      });
+    it('réservation en ligne passée ou annulée : rattachée à la cible, détachée et masquée', async () => {
+      sim.poser('rendezVous/r2', { ...sim.lire('rendezVous/r2')!, statut: 'realise' });
+      await fusionComplete();
       expect(sim.lire('rendezVous/r2')).toMatchObject({
-        statut: 'planifie',
+        statut: 'realise',
         dossierId: 'cib1',
-        beneficiaireUid: 'ben1',
+        beneficiaireUid: null,
+        visiblePortail: false,
       });
-      expect(sim.lire('creneaux/c1')).toMatchObject({ statut: 'reserve', rendezVousId: 'r2' });
     });
 
     it('créneau réattribué à un autre rendez-vous → non libéré', async () => {
       sim.poser('creneaux/c1', { statut: 'reserve', rendezVousId: 'r-autre', intervenantId: 'int1' });
-      sim.comptes.get('ben1')!.emailVerified = false;
-      await fusionner('sup1');
-      await fusionner('sup1');
+      await fusionComplete();
       expect(sim.lire('rendezVous/r2')?.statut).toBe('annule');
       expect(sim.lire('creneaux/c1')).toMatchObject({ statut: 'reserve', rendezVousId: 'r-autre' });
     });
   });
 
-  it('N-09 : la pièce de consentement de la cible prime ; à défaut celle du pré-dossier', () => {
-    expect(
-      fusionnerResumesConsentement(
-        { statut: 'valide', partageEquipe: true, pieceId: 'kc' },
-        { statut: 'valide', partageEquipe: true, pieceId: 'kp' },
-      ),
-    ).toMatchObject({ pieceId: 'kc' });
-    expect(
-      fusionnerResumesConsentement({ statut: 'expire' }, { statut: 'valide', pieceId: 'kp' }, 'repli'),
-    ).toMatchObject({ pieceId: 'kp' });
-    expect(fusionnerResumesConsentement(undefined, { statut: 'valide' }, 'repli')).toMatchObject({
-      pieceId: 'repli',
+  describe('R-03 : compte du pré-dossier', () => {
+    it('échec de la suppression du compte d’authentification → fusion terminée, profil supprimé', async () => {
+      sim.suppressionEnEchec = true;
+      expect((await fusionComplete()).json).toMatchObject({ termine: true, compteSupprime: true });
+      expect(sim.lire('utilisateurs/ben1')).toBeNull();
+      expect(sim.lire('dossiers/pre1')?.statut).toBe('refuse');
+      // Compte restant sans profil : il n'ouvre plus rien.
+      const r = await app.request(
+        '/api/moi',
+        { headers: { authorization: `Bearer ${await jetonId({ uid: 'ben1' })}` } },
+        env,
+      );
+      expect(r.status).toBe(403);
     });
-    // Identifiant non sûr ignoré.
-    expect(fusionnerResumesConsentement(undefined, { statut: 'valide', pieceId: '../x' })).not.toHaveProperty(
-      'pieceId',
-    );
+
+    it('profil désignant un autre dossier → détaché, compte conservé', async () => {
+      sim.poser('utilisateurs/ben1', { ...sim.lire('utilisateurs/ben1')!, dossierId: 'autre' });
+      expect((await fusionComplete()).json).toMatchObject({ termine: true, compteSupprime: false });
+      expect(sim.comptes.has('ben1')).toBe(true);
+      expect(sim.lire('utilisateurs/ben1')).toMatchObject({ dossierId: 'autre' });
+      expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBeUndefined();
+    });
+
+    it('compte du personnel → jamais supprimé', async () => {
+      sim.poser('dossiers/pre1', { ...sim.lire('dossiers/pre1')!, beneficiaireUid: 'int2' });
+      expect((await fusionComplete()).json).toMatchObject({ termine: true, compteSupprime: false });
+      expect(sim.comptes.has('int2')).toBe(true);
+      expect(sim.lire('utilisateurs/int2')).not.toBeNull();
+    });
+
+    it('pré-dossier sans compte → compteSupprime: false', async () => {
+      const { beneficiaireUid: _b, ...sansCompte } = sim.lire('dossiers/pre1')!;
+      sim.poser('dossiers/pre1', sansCompte);
+      expect((await fusionComplete()).json).toMatchObject({ termine: true, compteSupprime: false });
+      expect(sim.comptes.has('ben1')).toBe(true);
+    });
+  });
+
+  it('S-01 c : l’accueil ne peut pas fusionner (pilotage de la cible requis)', async () => {
+    const r = await fusionner('acc1');
+    expect(r.status).toBe(403);
+    expect(sim.collection('dossiers/cib1/documents')).toHaveLength(0);
   });
 
   it('Q-05 : cible close ou archivée → 409', async () => {
@@ -352,16 +356,6 @@ describe('POST /api/portail/fusion', () => {
     expect(sim.collection('dossiers/cib1/documents')).toHaveLength(0);
   });
 
-  it('Q-06 : un retrait de consentement de la cible est conservé', () => {
-    expect(fusionnerResumesConsentement({ statut: 'retire' }, { statut: 'valide' })).toBeNull();
-    expect(
-      fusionnerResumesConsentement(
-        { statut: 'valide', partageEquipe: true, partagePartenaires: true, expireLe: '2027-01-01' },
-        { statut: 'valide', partageEquipe: false, partagePartenaires: true, expireLe: '2026-12-31' },
-      ),
-    ).toEqual({ statut: 'valide', partageEquipe: false, partagePartenaires: true, expireLe: '2026-12-31' });
-  });
-
   it('refusée sans habilitation (intervenant hors équipe, bénéficiaire)', async () => {
     expect([403, 404]).toContain((await fusionner('int2')).status);
     expect((await fusionner('ben1')).status).toBe(403);
@@ -369,11 +363,7 @@ describe('POST /api/portail/fusion', () => {
     expect(sim.collection('dossiers/cib1/documents')).toHaveLength(0);
   });
 
-  it('cible déjà liée à un autre compte → données fusionnées, compte détaché ; source non pré-dossier → 409', async () => {
-    sim.poser('dossiers/cib1', { ...sim.lire('dossiers/cib1')!, beneficiaireUid: 'autre' });
-    await fusionner('sup1');
-    expect((await fusionner('sup1')).json).toMatchObject({ termine: true, compteRattache: false });
-    expect(sim.lire('dossiers/cib1')?.beneficiaireUid).toBe('autre');
+  it('source non pré-dossier → 409', async () => {
     sim.poser('dossiers/pre2', { numero: 'D-2026-P2', statut: 'actif', equipeIds: [] });
     expect((await fusionner('sup1', { preDossierId: 'pre2', dossierCibleId: 'cib1' })).status).toBe(409);
   });

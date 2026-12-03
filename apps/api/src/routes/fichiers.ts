@@ -8,6 +8,11 @@
  * Contrôle d'accès : le document de métadonnées est relu AVEC LE JETON DE L'APPELANT (les règles Firestore
  * décident ; illisible → 404), puis les droits sont revérifiés avec `peut()` (défense en profondeur).
  *
+ * Nouvelle pièce sur un pré-dossier (R-06) : la fiche n'existe pas encore ; la personne titulaire envoie le titre
+ * et la catégorie dans les en-têtes `X-Piece-Nom` (encodé) et `X-Piece-Categorie` ; l'API crée la fiche
+ * (`origine: 'portail'`, `statut: 'depose'`, `visiblePortail: true`) dans le commit du fichier, au plus
+ * `PLAFOND_PIECES_PRE_DOSSIER` pièces déposées en ligne sur le pré-dossier.
+ *
  * Téléversement (N-11) : refusé sur un dossier clos, refusé ou archivé ; plafonds quotidiens par dossier
  * (nombre de fichiers et volume, plus stricts pour la personne elle-même sur un pré-dossier). Le compteur
  * `limites/depot-fichiers_{dossier}_{jour}` est lu avec le contexte (même sous-requête) et incrémenté dans
@@ -17,17 +22,23 @@ import {
   assainirNomFichier,
   cleR2Fichier,
   ENTETE_NOM_FICHIER,
+  ENTETE_PIECE_CATEGORIE,
+  ENTETE_PIECE_NOM,
   estMimeAutorise,
   estPersonnel,
+  nouvellePiecePortailSchema,
   parametresFichierSchema,
   peut,
+  PLAFOND_PIECES_PRE_DOSSIER,
   plafondsDepotFichiers,
   requeteTelechargementFichierSchema,
   reponseTeleversementSchema,
+  sensibiliteDocument,
   STATUTS_DOSSIER_SANS_DEPOT,
   TAILLE_MAX_FICHIER,
   TYPES_MIME_APERCU,
   verifierOctetsMagiques,
+  type ConfigPortailSaisie,
   type ContextePermission,
   type TypeMimeAutorise,
 } from '@diane/shared';
@@ -94,36 +105,147 @@ const JOUR_MS = 86_400_000;
 export const cheminCompteurDepots = (dossierId: string, jour: number): string =>
   `limites/depot-fichiers_${dossierId}_${jour}`;
 
-async function chargerContexte(
+interface LectureFichier {
+  fs: Firestore;
+  /** Fiche lue avec le jeton de l'appelant (`null` : absente ou illisible). */
+  meta: DocFs | null;
+  docDossier: DocFs | null;
+  portail: ConfigPortailSaisie;
+  autres: Map<string, DocFs | null>;
+}
+
+/** Fiche (au nom de l'appelant), dossier, configuration du portail et `autres`, en deux sous-requêtes. */
+async function lireFichier(
   c: Context<AppEnv>,
   dossierId: string,
   documentId: string,
   autres: readonly string[] = [],
-): Promise<ContexteFichier> {
+): Promise<LectureFichier> {
   const fs = firestoreServeur(c.env);
   const chemin = `dossiers/${dossierId}/documents/${documentId}`;
   const [meta, docs] = await Promise.all([
     lireCommeAppelant(fs, c.var.jetonIdentite, chemin),
     fs.lireLot([`dossiers/${dossierId}`, cheminConfig('portail'), ...autres]),
   ]);
-  const docDossier = docs.get(`dossiers/${dossierId}`);
-  if (!meta || !docDossier) throw introuvable();
-  const portail = configDepuisDoc('portail', docs.get(cheminConfig('portail')));
-  const dossier = dossierDepuisDoc(docDossier);
-  const m = meta.donnees;
   return {
     fs,
     meta,
+    docDossier: docs.get(`dossiers/${dossierId}`) ?? null,
+    portail: configDepuisDoc('portail', docs.get(cheminConfig('portail'))),
+    autres: docs,
+  };
+}
+
+function contexteFichier(
+  c: Context<AppEnv>,
+  l: LectureFichier,
+  meta: DocFs,
+  docDossier: DocFs,
+): ContexteFichier {
+  const dossier = dossierDepuisDoc(docDossier);
+  const m = meta.donnees;
+  return {
+    fs: l.fs,
+    meta,
     dossier,
-    ctx: contexteDossier(dossier, { securite: c.var.configSecurite, portail }),
+    ctx: contexteDossier(dossier, { securite: c.var.configSecurite, portail: l.portail }),
     documentPerm: {
       sensibilite: m.sensibilite === 'administratif' ? 'administratif' : 'sensible',
       visiblePortail: m.visiblePortail === true,
       origine: m.origine === 'equipe' ? 'equipe' : 'portail',
     },
-    portailDepot: portail.modules.depotPieces.actif,
-    autres: docs,
+    portailDepot: l.portail.modules.depotPieces.actif,
+    autres: l.autres,
   };
+}
+
+async function chargerContexte(
+  c: Context<AppEnv>,
+  dossierId: string,
+  documentId: string,
+  autres: readonly string[] = [],
+): Promise<ContexteFichier> {
+  const l = await lireFichier(c, dossierId, documentId, autres);
+  if (!l.meta || !l.docDossier) throw introuvable();
+  return contexteFichier(c, l, l.meta, l.docDossier);
+}
+
+/** Valeur décodée d'un en-tête encodé avec `encodeURIComponent` (`null` si absent ou mal encodé). */
+function enteteDecode(brut: string | undefined): string | null {
+  if (brut === undefined) return null;
+  try {
+    return decodeURIComponent(brut);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * R-06 : nouvelle fiche de pièce demandée par la personne sur son pré-dossier (la fiche n'existe pas ; les
+ * règles interdisent au client de la créer). Conditions : bénéficiaire titulaire d'un `pre_dossier`, module
+ * `depotPieces` actif, en-têtes `X-Piece-Nom` / `X-Piece-Categorie` valides, moins de
+ * `PLAFOND_PIECES_PRE_DOSSIER` pièces déjà déposées en ligne sur ce pré-dossier. Sinon 404 (comme une fiche
+ * inexistante), 400 (en-têtes) ou 429 (plafond). Renvoie le contexte d'une fiche virtuelle et ses données.
+ */
+async function preparerNouvellePiece(
+  c: Context<AppEnv>,
+  l: LectureFichier,
+  dossierId: string,
+  documentId: string,
+): Promise<{ x: ContexteFichier; donnees: Record<string, unknown> }> {
+  const acteur = c.var.acteur;
+  if (!l.docDossier || acteur.role !== 'beneficiaire') throw introuvable();
+  const dossier = dossierDepuisDoc(l.docDossier);
+  if (
+    dossier.statut !== 'pre_dossier' ||
+    dossier.beneficiaireUid !== acteur.uid ||
+    !l.portail.modules.depotPieces.actif
+  ) {
+    throw introuvable();
+  }
+  const lu = nouvellePiecePortailSchema.safeParse({
+    nom: enteteDecode(c.req.header(ENTETE_PIECE_NOM)) ?? undefined,
+    categorie: c.req.header(ENTETE_PIECE_CATEGORIE),
+  });
+  if (!lu.success) {
+    throw new ErreurHttp(
+      'requete_invalide',
+      `Nouvelle pièce : en-têtes ${ENTETE_PIECE_NOM} (titre encodé) et ${ENTETE_PIECE_CATEGORIE} (catégorie) requis et valides.`,
+    );
+  }
+  const deja = await l.fs.compter(
+    {
+      collection: 'documents',
+      filtres: [['origine', '==', 'portail']],
+      limite: PLAFOND_PIECES_PRE_DOSSIER,
+    },
+    { parent: `dossiers/${dossierId}` },
+  );
+  if (deja >= PLAFOND_PIECES_PRE_DOSSIER) {
+    throw new ErreurHttp(
+      'quota_depasse',
+      `Vous avez déjà déposé ${PLAFOND_PIECES_PRE_DOSSIER} pièces avec votre demande : l’équipe vous recontactera.`,
+    );
+  }
+  const donnees: Record<string, unknown> = {
+    nom: lu.data.nom,
+    categorie: lu.data.categorie,
+    sensibilite: sensibiliteDocument(lu.data.categorie),
+    statut: 'depose',
+    origine: 'portail',
+    visiblePortail: true,
+    deposePar: acteur.uid,
+    creeLe: HEURE_SERVEUR,
+    creePar: acteur.uid,
+  };
+  const meta: DocFs = {
+    id: documentId,
+    chemin: `dossiers/${dossierId}/documents/${documentId}`,
+    donnees,
+    majLe: '',
+    creeLe: '',
+  };
+  return { x: contexteFichier(c, l, meta, l.docDossier), donnees };
 }
 
 /** Droit d'écrire le fichier d'un document. */
@@ -170,7 +292,11 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
 
   const jour = Math.floor(Date.now() / JOUR_MS);
   const cheminCompteur = cheminCompteurDepots(dossierId, jour);
-  const x = await chargerContexte(c, dossierId, documentId, [cheminCompteur]);
+  const l = await lireFichier(c, dossierId, documentId, [cheminCompteur]);
+  // Fiche absente : seule la personne, sur son pré-dossier, fait créer la fiche par l'API (R-06).
+  const nouvelle = l.meta ? null : await preparerNouvellePiece(c, l, dossierId, documentId);
+  if (!nouvelle && !l.docDossier) throw introuvable();
+  const x = nouvelle ? nouvelle.x : contexteFichier(c, l, l.meta!, l.docDossier!);
   if (!peutEcrireFichier(acteur, x)) throw new ErreurHttp('acces_refuse');
 
   // N-11 : plus aucun dépôt sur un dossier fermé.
@@ -222,22 +348,30 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
       ? 'depose'
       : statutActuel;
   // S-19 : métadonnées validées (précondition) AVANT l'écriture R2 ; un conflit n'écrit donc aucun objet.
+  const fichier = { taille: octets.byteLength, mime, nomOriginal, sha256, televerseLe: HEURE_SERVEUR };
   let heureCommit: string;
   try {
     ({ heureCommit } = await x.fs.ecrireLot([
-      {
-        type: 'modifier',
-        chemin: x.meta.chemin,
-        champs: {
-          fichier: { taille: octets.byteLength, mime, nomOriginal, sha256, televerseLe: HEURE_SERVEUR },
-          statut,
-          ...(statut === 'depose' ? { motifRefus: SUPPRIMER } : {}),
-          deposePar: acteur.uid,
-          modifieLe: HEURE_SERVEUR,
-          modifiePar: acteur.uid,
-        },
-        precondition: { majLe: x.meta.majLe },
-      },
+      nouvelle
+        ? {
+            // Création stricte : une fiche apparue entre-temps n'est jamais écrasée (conflit).
+            type: 'creer',
+            chemin: x.meta.chemin,
+            donnees: { ...nouvelle.donnees, fichier, modifieLe: HEURE_SERVEUR, modifiePar: acteur.uid },
+          }
+        : {
+            type: 'modifier',
+            chemin: x.meta.chemin,
+            champs: {
+              fichier,
+              statut,
+              ...(statut === 'depose' ? { motifRefus: SUPPRIMER } : {}),
+              deposePar: acteur.uid,
+              modifieLe: HEURE_SERVEUR,
+              modifiePar: acteur.uid,
+            },
+            precondition: { majLe: x.meta.majLe },
+          },
       {
         type: 'modifier',
         chemin: cheminCompteur,
@@ -250,9 +384,9 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
       },
       ecritureAudit({
         acteur,
-        action: 'modification',
+        action: nouvelle ? 'creation' : 'modification',
         cible: { type: 'fichier', id: documentId, dossierId },
-        details: `Fichier téléversé (${mime}, ${octets.byteLength} octets)`,
+        details: `${nouvelle ? 'Pièce déposée depuis le portail (fiche créée par l’API) : f' : 'F'}ichier téléversé (${mime}, ${octets.byteLength} octets)`,
       }),
     ]));
   } catch (e) {
@@ -267,23 +401,26 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
       customMetadata: { sha256 },
     });
   } catch (e) {
-    // Compensation : métadonnées remises dans leur état antérieur (sauf modification concurrente).
+    // Compensation : fiche créée retirée, ou métadonnées remises dans leur état antérieur (sauf
+    // modification concurrente).
     const avant = x.meta.donnees;
     await x.fs
       .ecrireLot([
-        {
-          type: 'modifier',
-          chemin: x.meta.chemin,
-          champs: {
-            fichier: avant.fichier ?? SUPPRIMER,
-            statut: avant.statut ?? SUPPRIMER,
-            motifRefus: avant.motifRefus ?? SUPPRIMER,
-            deposePar: avant.deposePar ?? SUPPRIMER,
-            modifieLe: HEURE_SERVEUR,
-            modifiePar: acteur.uid,
-          },
-          precondition: { majLe: heureCommit },
-        },
+        nouvelle
+          ? { type: 'supprimer', chemin: x.meta.chemin, precondition: { majLe: heureCommit } }
+          : {
+              type: 'modifier',
+              chemin: x.meta.chemin,
+              champs: {
+                fichier: avant.fichier ?? SUPPRIMER,
+                statut: avant.statut ?? SUPPRIMER,
+                motifRefus: avant.motifRefus ?? SUPPRIMER,
+                deposePar: avant.deposePar ?? SUPPRIMER,
+                modifieLe: HEURE_SERVEUR,
+                modifiePar: acteur.uid,
+              },
+              precondition: { majLe: heureCommit },
+            },
       ])
       .catch(() => undefined);
     throw e;

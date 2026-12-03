@@ -6,6 +6,7 @@ import {
   champsRecherche,
   consentementCourant,
   dossierFige,
+  statutPermetCloture,
   equipeApresChangementReferent,
   estLaPlusRecente,
   etapesEquipe,
@@ -50,6 +51,11 @@ describe('statut du dossier', () => {
     expect(dossierFige('refuse')).toBe(true);
     expect(dossierFige('actif')).toBe(false);
     expect(dossierFige('pre_dossier')).toBe(false);
+    // R-08 : un pré-dossier n'est jamais clôturé (refusé par les règles).
+    expect(statutPermetCloture('pre_dossier')).toBe(false);
+    expect(statutPermetCloture('actif')).toBe(true);
+    expect(statutPermetCloture('en_attente')).toBe(true);
+    expect(statutPermetCloture('clos')).toBe(false);
   });
 });
 

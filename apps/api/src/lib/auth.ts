@@ -5,14 +5,16 @@
  * `config/securite` (une sous-requête) → refus si le profil est absent, inactif, si le rôle du document
  * diffère du claim `role`, ou si un membre du personnel n'a pas validé son second facteur (TOTP) alors que
  * `config/securite.mfaObligatoire !== false`, ou si le jeton a été émis (`auth_time`) avant
- * `utilisateurs/{uid}.jetonsValidesApres` (révocation, S-10). Expose `c.var.acteur`, `c.var.jeton`, `c.var.jetonIdentite`,
+ * `utilisateurs/{uid}.jetonsValidesApres` (révocation, S-10), ou si, pour un profil bénéficiaire, l'adresse du
+ * jeton (`email`) n'est pas celle du profil (R-02, R-03 : un compte dont l'adresse a changé après sa création ou
+ * sa liaison n'ouvre plus rien ; comparaison sans casse ni espaces, comme les règles). Expose `c.var.acteur`, `c.var.jeton`, `c.var.jetonIdentite`,
  * `c.var.configSecurite`.
  */
 import { estPersonnel, peut, type Capacite, type ContextePermission, type Role } from '@diane/shared';
 import type { Context, MiddlewareHandler } from 'hono';
 
 import type { AppEnv } from '../env';
-import { acteurDepuisDoc } from './acteur';
+import { acteurDepuisDoc, normaliserCourriel } from './acteur';
 import { cheminConfig, configDepuisDoc } from './config';
 import { ErreurHttp } from './erreurs';
 import { HorodatageFs } from './firestore';
@@ -67,6 +69,16 @@ export function authentifier(o: { tolerer?: readonly Tolerance[] } = {}): Middle
       const valideApres = donneesProfil.jetonsValidesApres;
       if (!(valideApres instanceof HorodatageFs) || jeton.authTime < valideApres.seconds) {
         throw new ErreurHttp('jeton_invalide');
+      }
+    }
+    // R-02 : bénéficiaire seulement (le personnel n'est pas concerné). Adresse absente d'un côté → refus.
+    if (acteur.role === 'beneficiaire') {
+      const duJeton = normaliserCourriel(jeton.courriel);
+      if (!duJeton || duJeton !== normaliserCourriel(acteur.courriel)) {
+        throw new ErreurHttp(
+          'jeton_invalide',
+          'L’adresse courriel de ce compte ne correspond plus à celle enregistrée. Contactez l’organisme.',
+        );
       }
     }
     if (acteur.claimRole !== acteur.role && !tolerer.has('claims')) throw new ErreurHttp('claims_obsoletes');

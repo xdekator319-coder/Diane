@@ -20,7 +20,7 @@
  *    journal `courriels` de plus de 30 jours — la politique TTL native exige la facturation ;
  * 6. comptes auto-inscrits abandonnés (S-27 / N-16) : profil `origine: 'auto_inscription'`, bénéficiaire,
  *    sans `dossierId`, créé il y a plus de `DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS` jours et qu'aucun dossier
- *    ne référence (`beneficiaireUid`) → compte d'authentification puis profil supprimés, avec une entrée
+ *    ne référence (`beneficiaireUid`) → profil puis compte d'authentification supprimés (R-08), avec une entrée
  *    d'audit. Borné (`MAX_COMPTES_PURGES` par exécution), page de `PAGE_COMPTES_AUTO_INSCRITS` profils avec
  *    curseur de reprise (`systeme/taches.curseurs.comptesAutoInscrits`).
  *
@@ -30,6 +30,7 @@
  */
 import type { Env } from '../env';
 import { ecritureAudit } from '../lib/audit';
+import { supprimerCompteAuth } from '../lib/comptes-portail';
 import { lireConfigs } from '../lib/config';
 import {
   ajouterAuTableau,
@@ -43,7 +44,6 @@ import {
   type Requete,
 } from '../lib/firestore';
 import { ecritureNotification, lienDossier } from '../lib/notifications';
-import { ErreurIdentite } from '../lib/identite';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { ajouterJours, dateCivileFuseau, ecartJours } from '../lib/temps';
 import { recalculerStatistiques } from '../statistiques/recalcul';
@@ -481,28 +481,26 @@ export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promis
           interrompu = true;
           break;
         }
-        // Compte d'authentification d'abord : un échec ensuite laisse un profil que l'exécution suivante
-        // retrouve et termine (compte déjà absent toléré) ; jamais un compte sans profil introuvable.
-        try {
-          await idt.supprimer(p.id);
-        } catch (e) {
-          if (!(e instanceof ErreurIdentite && e.code === 'USER_NOT_FOUND')) throw e;
-        }
+        // Profil d'abord (R-08), avec précondition : un profil modifié entre-temps (pré-demande en cours)
+        // n'est pas supprimé, et son compte non plus. Le compte d'authentification ensuite : un échec laisse
+        // un compte sans profil, qui n'ouvre plus rien ; jamais un profil (ni un pré-dossier) sans compte.
         try {
           await fs.ecrireLot([
-            // Précondition : un profil modifié entre-temps (pré-demande en cours) n'est pas supprimé.
             { type: 'supprimer', chemin: p.chemin, precondition: { majLe: p.majLe } },
             ecritureAudit({
               acteur: { uid: 'systeme', role: 'superadmin', nom: 'automatique', prenom: 'Tâche' },
               action: 'suppression',
               cible: { type: 'utilisateur', id: p.id },
-              details: `Compte du portail auto-inscrit sans dossier depuis plus de ${DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS} jours supprimé (compte et profil)`,
+              details: `Compte du portail auto-inscrit sans dossier depuis plus de ${DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS} jours supprimé (profil puis compte)`,
             }),
           ]);
-          bilan.comptesPurges++;
         } catch (e) {
           if (!(e instanceof ErreurFirestore && e.estConflit)) throw e;
+          dernierTraite = p.id;
+          continue;
         }
+        await supprimerCompteAuth(idt, p.id);
+        bilan.comptesPurges++;
       }
       dernierTraite = p.id;
     }

@@ -139,6 +139,102 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
       await ok(getDoc(doc(jeton(maintenant), 'dossiers/D1')));
     });
 
+    // R-02 / R-03 : le courriel du jeton d'un bénéficiaire doit être celui de son profil (casse ignorée).
+    describe('bénéficiaire : courriel du jeton = courriel du profil', () => {
+      const lectures = async (
+        db: ReturnType<typeof bd>,
+        attendu: (p: Promise<unknown>) => Promise<unknown>,
+      ) => {
+        await attendu(getDoc(doc(db, 'dossiers/D1')));
+        await attendu(getDocs(collection(db, 'dossiers/D1/messages')));
+        await attendu(getDoc(doc(db, 'dossiers/D1/documents/portail1')));
+        await attendu(getDoc(doc(db, 'rendezVous/rv1')));
+        await attendu(getDoc(doc(db, 'notifications/n2')));
+        await attendu(getDoc(doc(db, 'equipe/interv-equipe')));
+        await attendu(getDoc(doc(db, 'dossiers/D1/objectifs/o1')));
+      };
+      const ecrireMessage = (db: ReturnType<typeof bd>, id: string) =>
+        setDoc(doc(db, `dossiers/D1/messages/${id}`), {
+          auteurId: 'benef',
+          auteurRole: 'beneficiaire',
+          auteurNom: 'Test benef',
+          contenu: 'Bonjour',
+          creeLe: serverTimestamp(),
+          luPar: ['benef'],
+        });
+
+      it('jeton portant une autre adresse : tout est refusé (lectures, message, pièce, audit)', async () => {
+        const db = bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: 'tiers@exemple.test' });
+        await lectures(db, ko);
+        await ko(ecrireMessage(db, 'm9'));
+        await ko(
+          setDoc(doc(db, 'dossiers/D1/documents/b9'), {
+            nom: 'Pièce',
+            categorie: 'identite',
+            sensibilite: 'administratif',
+            statut: 'depose',
+            origine: 'portail',
+            visiblePortail: true,
+            deposePar: 'benef',
+            creeLe: serverTimestamp(),
+            creePar: 'benef',
+            modifieLe: serverTimestamp(),
+            modifiePar: 'benef',
+          }),
+        );
+        await ko(
+          setDoc(doc(db, 'audit/b9'), {
+            date: serverTimestamp(),
+            acteurId: 'benef',
+            acteurRole: 'beneficiaire',
+            action: 'modification',
+            cible: { type: 'utilisateur', id: 'benef' },
+            source: 'client',
+          }),
+        );
+        // Même titulaire, créneaux du pré-dossier : refusés aussi.
+        await ko(
+          getDoc(
+            doc(
+              bd(t.env, { ...ACTEURS.beneficiairePre, courrielJeton: 'x@exemple.test' }),
+              'creneaux/libre1',
+            ),
+          ),
+        );
+      });
+
+      it('jeton sans courriel, ou profil sans courriel : refusé', async () => {
+        await lectures(bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: null }), ko);
+        await sansRegles(t.env, (s) => updateDoc(doc(s, 'utilisateurs/benef'), { courriel: '' }));
+        await lectures(bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: '' }), ko);
+      });
+
+      it('même adresse en casse différente (jeton ou profil) : permis', async () => {
+        const db = bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: 'Benef@Exemple.TEST' });
+        await lectures(db, ok);
+        await ok(ecrireMessage(db, 'm9'));
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'utilisateurs/benef'), { courriel: 'BENEF@exemple.test' }),
+        );
+        await lectures(bd(t.env, 'beneficiaire'), ok);
+      });
+
+      it('profil modifié par l’API vers une autre adresse : l’ancien jeton perd tout droit', async () => {
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'utilisateurs/benef'), { courriel: 'nouvelle@exemple.test' }),
+        );
+        await lectures(bd(t.env, 'beneficiaire'), ko);
+        await lectures(bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: 'nouvelle@exemple.test' }), ok);
+      });
+
+      it('personnel : aucun contrôle du courriel (jeton sans courriel ou autre adresse)', async () => {
+        await ok(getDoc(doc(bd(t.env, { ...ACTEURS.intervenant, courrielJeton: null }), 'dossiers/D1')));
+        await ok(
+          getDoc(doc(bd(t.env, { ...ACTEURS.superadmin, courrielJeton: 'autre@exemple.test' }), 'audit/a1')),
+        );
+      });
+    });
+
     it('la désactivation prend effet immédiatement (document lu à chaque requête)', async () => {
       const db = bd(t.env, 'intervenant');
       await ok(getDoc(doc(db, 'dossiers/D1')));

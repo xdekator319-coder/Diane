@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   cheminProfil,
   cheminRetourSur,
+  courrielCompteDiscordant,
   decisionGarde,
   decisionRacine,
   destinationApresConnexion,
   doitVerrouiller,
   groupeDeChemin,
   lienConnexion,
+  MOTIFS_CONNEXION,
   modeActivation2fa,
   normaliserChemin,
   planVerrouillage,
@@ -249,5 +251,39 @@ describe('planVerrouillage', () => {
       purgerCache: true,
       purgerFile: false,
     });
+  });
+});
+
+describe('adresse du compte discordante (R-02)', () => {
+  it('bénéficiaire seulement, comparaison sans casse ni espaces, adresse absente : discordant', () => {
+    expect(courrielCompteDiscordant('beneficiaire', 'Alex@Exemple.test ', 'alex@exemple.test')).toBe(false);
+    expect(courrielCompteDiscordant('beneficiaire', 'tiers@exemple.test', 'alex@exemple.test')).toBe(true);
+    expect(courrielCompteDiscordant('beneficiaire', null, 'alex@exemple.test')).toBe(true);
+    expect(courrielCompteDiscordant('beneficiaire', 'alex@exemple.test', undefined)).toBe(true);
+    expect(courrielCompteDiscordant('intervenant', 'autre@exemple.test', 'alex@exemple.test')).toBe(false);
+  });
+
+  it('aucune page protégée ni redirection : attente de la déconnexion, connexion affichée', () => {
+    for (const groupe of ['portail', 'personnel', 'activation2fa'] as const) {
+      expect(
+        decisionGarde({ statut: 'adresse_discordante', role: 'beneficiaire', groupe, chemin: '/portail/' }),
+      ).toEqual({ type: 'attendre', motif: 'chargement' });
+    }
+    expect(
+      decisionGarde({
+        statut: 'adresse_discordante',
+        role: 'beneficiaire',
+        groupe: 'connexion',
+        chemin: '/connexion/',
+      }),
+    ).toEqual({ type: 'autoriser' });
+    expect(decisionRacine('adresse_discordante', 'beneficiaire')).toEqual({
+      type: 'attendre',
+      motif: 'chargement',
+    });
+    expect(lienConnexion(undefined, 'adresse-modifiee')).toBe('/connexion/?motif=adresse-modifiee');
+    expect(MOTIFS_CONNEXION['adresse-modifiee']).toMatch(
+      /adresse de ce compte a changé.*Contactez l’organisme/,
+    );
   });
 });

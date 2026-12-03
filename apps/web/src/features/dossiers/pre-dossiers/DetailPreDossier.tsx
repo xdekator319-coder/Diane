@@ -12,9 +12,22 @@ import { ErreurApi } from '@/lib/api';
 import { useActeur, useAuth } from '@/lib/auth';
 import { estEnLigne, useEtatReseau } from '@/lib/hors-ligne';
 
-import { fusionnerPreDossier, refuserPreDossier, validerPreDossier } from './actions';
-import { DialogueRefus, DialogueValidation } from './DialoguesPreDossier';
-import { contextePreDossier, estCibleFusionValide, type MotifRefus, type ResultatFusion } from './regles';
+import {
+  fusionnerPreDossier,
+  refuserPreDossier,
+  validerPreDossier,
+  validerPreDossierAvecCompte,
+} from './actions';
+import { DialogueRefus, DialogueValidation, type OptionsValidationCompte } from './DialoguesPreDossier';
+import {
+  bilanFusion,
+  bilanValidationCompte,
+  contextePreDossier,
+  estCibleFusionValide,
+  messageErreurFusion,
+  type BilanTraitement,
+  type MotifRefus,
+} from './regles';
 import {
   SectionBesoins,
   SectionCoordonnees,
@@ -37,8 +50,8 @@ export function DetailPreDossier({
 }: {
   dossier: AvecId<Dossier>;
   onRetour: () => void;
-  /** `resultat` : bilan d'une fusion, à afficher une fois la demande sortie de la file. */
-  onTermine: (resultat?: ResultatFusion) => void;
+  /** `bilan` : bilan d'une fusion ou d'une validation avec compte, à afficher une fois la demande sortie de la file. */
+  onTermine: (bilan?: BilanTraitement) => void;
 }) {
   const acteur = useActeur();
   const { peut } = useAuth();
@@ -64,7 +77,7 @@ export function DetailPreDossier({
     const ok = await confirmer({
       titre: `Fusionner avec le dossier ${cible.numero} ?`,
       description:
-        'Les pièces, le foyer et les besoins exprimés sont rattachés au dossier existant ; la pré-demande est close. Le compte du portail de la demande n’est rattaché que si son adresse vérifiée est celle de la fiche du dossier (il reçoit alors un lien pour définir un nouveau mot de passe) ; sinon, ses messages ne sont pas repris, ses pièces sont masquées au portail et ses rendez-vous réservés en ligne sont annulés. Cette opération est irréversible.',
+        'Les pièces, le foyer et les besoins exprimés sont repris dans le dossier existant ; la pré-demande est refusée. Son contenu est traité comme non vérifié : les pièces reprises sont masquées au portail avec la mention de leur provenance, le consentement et les messages ne sont pas repris, les rendez-vous réservés en ligne sont annulés. Le compte du portail de la pré-demande est supprimé : pour ouvrir le portail, utilisez ensuite « Créer l’accès au portail » depuis la fiche. Cette opération est irréversible.',
       libelleConfirmer: 'Fusionner',
       destructif: true,
     });
@@ -74,14 +87,24 @@ export function DetailPreDossier({
       const resultat = await fusionnerPreDossier(dossier.id, cible, (n) =>
         setFusion({ numero: cible.numero, pieces: n }),
       );
-      onTermine(resultat);
+      onTermine(bilanFusion(resultat));
     } catch (e) {
       toast.error('La fusion a échoué.', {
-        description: e instanceof ErreurApi ? e.message : 'Erreur inattendue. Réessayez.',
+        description: messageErreurFusion(e),
+        duration: e instanceof ErreurApi && e.code === 'donnees_incoherentes' ? 15_000 : undefined,
       });
     } finally {
       setFusion(null);
     }
+  };
+
+  /** Validation avec compte lié (R-01) : l'erreur d'une étape remonte au dialogue, qui reste ouvert. */
+  const validerAvecCompte = async (referentId: string, options: OptionsValidationCompte) => {
+    const resultat = await validerPreDossierAvecCompte(dossier, referentId, acteur.uid, options);
+    setDialogue(null);
+    const bilan = bilanValidationCompte(resultat);
+    toast.success(bilan.titre);
+    onTermine(bilan);
   };
 
   const refuser = async (motif: MotifRefus, precision: string) => {
@@ -205,20 +228,22 @@ export function DetailPreDossier({
         />
       </div>
 
-      <DialogueValidation
-        ouvert={dialogue === 'validation'}
-        numero={dossier.numero}
-        compteLie={typeof dossier.beneficiaireUid === 'string'}
-        courrielFiche={dossier.coordonnees.courriel ?? null}
-        onOuvertChange={(o) => setDialogue(o ? 'validation' : null)}
-        onValider={(referentId, courrielFiche) => {
-          void validerPreDossier(dossier, referentId, acteur.uid, { courrielFiche });
-          toast.success(`Dossier ${dossier.numero} validé.`, {
-            description: estEnLigne() ? undefined : 'En attente de synchronisation.',
-          });
-          onTermine();
-        }}
-      />
+      {dialogue === 'validation' && (
+        <DialogueValidation
+          numero={dossier.numero}
+          compteLie={typeof dossier.beneficiaireUid === 'string'}
+          courrielFiche={dossier.coordonnees.courriel ?? null}
+          onFermer={() => setDialogue(null)}
+          onValider={(referentId) => {
+            void validerPreDossier(dossier, referentId, acteur.uid);
+            toast.success(`Dossier ${dossier.numero} validé.`, {
+              description: estEnLigne() ? undefined : 'En attente de synchronisation.',
+            });
+            onTermine();
+          }}
+          onValiderAvecCompte={validerAvecCompte}
+        />
+      )}
       <DialogueRefus
         ouvert={dialogue === 'refus'}
         numero={dossier.numero}

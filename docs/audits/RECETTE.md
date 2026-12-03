@@ -130,3 +130,27 @@ plus avec les nouvelles règles. Une version déjà en attente à l'ouverture de
 L'activation automatique elle-même n'a pas pu être observée en production (il faudrait un déploiement de plus) ; elle
 est couverte par un test unitaire.
 
+## Recette des correctifs de la relecture du contre-audit (3 décembre 2026)
+
+Sur émulateurs (authentification et Firestore) et Worker local, dans le navigateur, avec le module d'auto-inscription
+activé. Les comptes auto-inscrits utilisent des adresses fictives ; une partie des montages (deuxième et troisième
+personnes) a été faite par l'API locale plutôt qu'à l'écran.
+
+| Parcours | Résultat |
+| :-- | :-- |
+| Validation d'un pré-dossier lié à un compte (R-01) | Conforme. Retrait de l'accès (compte et profil supprimés, réservation annulée, créneau libéré), validation, puis compte neuf d'identifiant différent à l'adresse de la fiche ; l'ancien jeton est refusé ; avec le lien, la personne définit son mot de passe et voit son dossier. Une écriture directe de la validation dans Firestore, compte encore lié, est refusée. Sans compte lié, la validation reste directe. |
+| Dépôt de pièces sur une pré-demande (R-06) | Conforme. Dépôt par l'API avec le titre et la catégorie en en-têtes ; onzième pièce refusée (429) avec un message clair ; création ou modification directe de la fiche dans Firestore refusée. |
+| Fusion (R-04, R-05) | Conforme. Compte de la pré-demande supprimé, dossier cible non lié, consentement et messages non repris, pièce reprise masquée avec la mention de provenance, réservation annulée ; une pièce de même identifiant qu'une pièce de la cible est copiée sous un identifiant neuf, le fichier de la cible est intact. |
+| Créer et retirer l'accès au portail (R-07) | Conforme. Création, renvoi (par l'API seulement : le menu ne propose pas de renvoi une fois le compte lié), retrait avec confirmation. Un compte créé en ligne non vérifié à l'adresse de la fiche est remplacé ; s'il porte une pré-demande en attente, refus 409 au message explicite. |
+| Adresse du compte changée (R-02) | Conforme avec réserves. Le jeton qui porte la nouvelle adresse est refusé par l'API (401) et par les règles ; l'application déconnecte une fois et affiche le message prévu, sans boucle. Réserves : un jeton émis avant le changement reste accepté jusqu'à son expiration ; sur un appareil déjà connecté, le rechargement ferme la session sans afficher le motif. |
+| Liens préparés avant le remplacement (R-03) | **Non conforme sur l'émulateur.** L'ancien mot de passe est refusé, mais un code de réinitialisation émis pour l'ancien compte fixe le mot de passe du compte neuf. Voir `SUIVI.md` ; à rejouer contre le service réel. |
+| Consentement | Conforme. Échéance passée refusée avec un message clair ; aujourd'hui et une date future acceptées. |
+| Non-régression | Conforme. Connexions du personnel, liste, fiches, portail d'une personne liée (message, dépôt). L'onglet « Clôture » d'un pré-dossier n'offre aucune action. |
+
+Corrigé à la suite de cette recette, puis vérifié par les tests et par un appel à l'API locale : au retrait de l'accès
+d'un pré-dossier, les pièces déposées avec l'ancien compte sont masquées au portail (elles restaient visibles au compte
+neuf) ; le bilan d'une validation précédente ne reste plus affiché après un autre traitement. Ces deux retouches n'ont
+pas été rejouées à l'écran.
+
+Non vérifié : l'envoi réel des courriels, le comportement du service d'authentification réel sur les liens d'action et
+le changement d'adresse, le service worker (son enregistrement échoue dans le navigateur d'essai), la production.

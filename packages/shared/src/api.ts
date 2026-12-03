@@ -21,6 +21,7 @@ import {
   configSecuriteSaisieSchema,
   coordonneesSchema,
   dateCivileSchema,
+  documentSaisieSchema,
   domaineSchema,
   ID_SUR,
   idDocumentSchema,
@@ -377,11 +378,18 @@ export const reponsePreDemandeSchema = z.object({ dossierId: idDocumentSchema, n
 export type ReponsePreDemande = z.infer<typeof reponsePreDemandeSchema>;
 
 /**
- * POST /api/portail/acces — crée ou lie le compte bénéficiaire d'un dossier `actif` ou `en_attente`.
+ * POST /api/portail/acces — crée et lie le compte bénéficiaire d'un dossier `actif` ou `en_attente`.
  * `courriel` doit être celui de la fiche (`coordonnees.courriel`, comparaison sans casse ni espaces), sinon
- * 422 `donnees_incoherentes` (N-15). Un compte EXISTANT lié au dossier voit son mot de passe remplacé par une
- * valeur aléatoire et ses sessions révoquées, puis reçoit le lien de définition du mot de passe (N-01) :
- * l'invitation est alors toujours envoyée, quelle que soit `envoyerInvitation`.
+ * 422 `donnees_incoherentes` (N-15).
+ *
+ * Un compte du portail existant n'est JAMAIS réutilisé (R-03) :
+ * - dossier déjà lié au compte de cette adresse → invitation renvoyée (200, `existant: true`) ;
+ * - dossier lié à un autre compte → 409 (retirer d'abord l'accès : `POST /api/portail/acces/retrait`) ;
+ * - adresse d'un compte du personnel → 409 ;
+ * - compte bénéficiaire lié à un pré-dossier en attente, ou à un autre dossier actif ou en attente → 409 ;
+ * - sinon (compte auto-inscrit sans dossier ouvert, adresse vérifiée ou non : R-07) → compte et profil
+ *   supprimés, puis compte NEUF créé (nouvel `uid`) et lié (201, `compteRemplace: true`).
+ * Un compte neuf reçoit le lien de définition du mot de passe à l'adresse de la fiche.
  */
 export const requeteAccesPortailSchema = z.object({
   dossierId: idDocumentSchema,
@@ -391,13 +399,39 @@ export const requeteAccesPortailSchema = z.object({
 export type RequeteAccesPortail = z.input<typeof requeteAccesPortailSchema>;
 export const reponseAccesPortailSchema = z.object({
   uid: uidSchema,
-  /** Le compte existait déjà et a été lié. */
+  /** Le dossier était déjà lié à ce compte : seule l'invitation a été renvoyée. */
   existant: z.boolean(),
+  /** Un compte existant à cette adresse (sans dossier ouvert) a été supprimé et remplacé par un compte neuf. */
+  compteRemplace: z.boolean().default(false),
   /** Uniquement en développement (émulateur) : en production le courriel est envoyé par Firebase. */
   lienMotDePasse: z.string().optional(),
   courrielEnvoye: z.boolean(),
 });
 export type ReponseAccesPortail = z.infer<typeof reponseAccesPortailSchema>;
+
+/**
+ * POST /api/portail/acces/retrait — retire l'accès au portail d'un dossier (R-01, R-08) : le compte lié est
+ * supprimé (compte d'authentification et profil), `beneficiaireUid` passe à `null`, le référent est prévenu.
+ * Mêmes droits que « Accès au portail » (`dossier.modifierBase`) et, pour un `pre_dossier`, droit de valider
+ * les pré-dossiers (accueil compris). Idempotente : dossier sans compte → 200 `{ retire: false }`.
+ * À appeler AVANT de valider un pré-dossier lié à un compte (les règles refusent `pre_dossier` → `actif` /
+ * `en_attente` tant que `beneficiaireUid` est renseigné), puis rouvrir le portail par « Accès au portail ».
+ */
+export const requeteRetraitAccesPortailSchema = z.object({ dossierId: idDocumentSchema });
+export type RequeteRetraitAccesPortail = z.input<typeof requeteRetraitAccesPortailSchema>;
+export const reponseRetraitAccesPortailSchema = z.object({
+  ok: z.literal(true),
+  /** `false` : aucun compte n'était lié au dossier (rien n'a été modifié). */
+  retire: z.boolean(),
+  /** Rendez-vous réservés en ligne par le compte retiré (pré-dossier), annulés et créneaux libérés. */
+  rendezVousAnnules: z.number().int().nonnegative().default(0),
+  /**
+   * Pièces déposées par le compte retiré d'un pré-dossier, masquées au portail (R-04) : leur provenance
+   * n'est pas établie, l'équipe les relit avant de les rendre visibles au compte neuf.
+   */
+  piecesMasquees: z.number().int().nonnegative().default(0),
+});
+export type ReponseRetraitAccesPortail = z.infer<typeof reponseRetraitAccesPortailSchema>;
 
 /** POST /api/portail/reservations */
 export const requeteReservationSchema = z.object({
@@ -413,8 +447,12 @@ export const reponseAnnulationReservationSchema = reponseOkSchema;
 
 /**
  * POST /api/portail/fusion — rattache un pré-dossier (doublon) à un dossier existant (personnel habilité à
- * valider les pré-dossiers) : lien du compte bénéficiaire, pièces (métadonnées + fichiers), consentement et
- * besoins exprimés transférés ; le pré-dossier passe à `refuse` avec `fusionneVers`.
+ * valider les pré-dossiers et à piloter la cible). Aucun compte n'est jamais lié à la cible (R-03, R-04) :
+ * le compte du pré-dossier est supprimé à la fin ; « Accès au portail » ouvre ensuite un compte neuf à
+ * l'adresse de la fiche cible. Le contenu du pré-dossier est traité comme NON VÉRIFIÉ : pièces déplacées
+ * masquées au portail, consentement et messages laissés dans le pré-dossier, réservations en ligne annulées.
+ * Le pré-dossier passe à `refuse` avec `fusionneVers`. Refusée (422) au-delà de `PLAFOND_PIECES_FUSION`
+ * pièces : refuser alors le pré-dossier.
  */
 export const requeteFusionPreDossierSchema = z.object({
   preDossierId: idDocumentSchema,
@@ -430,18 +468,10 @@ export const reponseFusionPreDossierSchema = z.object({
    * le client rappelle la route avec le même corps jusqu'à obtenir `true`.
    */
   termine: z.boolean(),
-  /**
-   * Compte portail du pré-dossier rattaché au dossier cible (`true`), détaché (`false`), ou absent (pas de
-   * compte). Renseigné à l'appel final (`termine: true`). Rattaché seulement si la cible n'a pas de compte et
-   * que l'adresse VÉRIFIÉE du compte est celle de la fiche cible ; le mot de passe est alors remplacé, les
-   * sessions révoquées et le lien de définition du mot de passe envoyé (N-01, N-02). Détaché : passer par
-   * « Accès au portail » à l'adresse de la fiche.
-   */
-  compteRattache: z.boolean().optional(),
-  /** Rendez-vous réservés en ligne depuis le pré-dossier, annulés (compte détaché) lors de cet appel (N-03). */
+  /** Rendez-vous réservés en ligne depuis le pré-dossier, annulés (créneau libéré) lors de cet appel (N-03). */
   rendezVousAnnules: z.number().int().nonnegative().default(0),
-  /** Rendez-vous réservés en ligne depuis le pré-dossier, repris dans la cible (compte rattaché) (N-03). */
-  rendezVousRepris: z.number().int().nonnegative().default(0),
+  /** Compte du portail du pré-dossier supprimé (compte et profil) lors de cet appel (R-03). */
+  compteSupprime: z.boolean().default(false),
 });
 export type ReponseFusionPreDossier = z.infer<typeof reponseFusionPreDossierSchema>;
 
@@ -451,6 +481,17 @@ export type ReponseFusionPreDossier = z.infer<typeof reponseFusionPreDossierSche
 
 /** En-tête portant le nom original (encodé avec `encodeURIComponent`) lors d'un PUT de fichier. */
 export const ENTETE_NOM_FICHIER = 'X-Nom-Fichier';
+
+/**
+ * Création de la fiche d'une pièce par l'API (R-06) : sur un `pre_dossier`, la personne ne crée plus la fiche
+ * `documents/{id}` dans Firestore ; elle envoie directement `PUT /api/fichiers/:dossierId/:documentId` avec un
+ * identifiant neuf et ces deux en-têtes. Titre encodé avec `encodeURIComponent` ; catégorie en clair.
+ */
+export const ENTETE_PIECE_NOM = 'X-Piece-Nom';
+export const ENTETE_PIECE_CATEGORIE = 'X-Piece-Categorie';
+/** Valeurs des en-têtes ci-dessus, après décodage (mêmes contraintes que la saisie d'une pièce). */
+export const nouvellePiecePortailSchema = documentSaisieSchema.pick({ nom: true, categorie: true });
+export type NouvellePiecePortail = z.infer<typeof nouvellePiecePortailSchema>;
 
 /** Paramètres de PUT/GET/DELETE /api/fichiers/:dossierId/:documentId */
 export const parametresFichierSchema = z.object({

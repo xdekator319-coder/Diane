@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   decouperLangues,
@@ -190,7 +190,7 @@ describe('consentement', () => {
     mode: 'verbal_consigne',
     signataire: 'Alex Tremblay',
     date: '2026-01-10',
-    valideJusquau: '2027-01-09',
+    valideJusquau: '2099-01-09',
     signatureDataUrl: null,
     fichier: null,
   };
@@ -206,6 +206,26 @@ describe('consentement', () => {
       valideJusquau: '2025-01-01',
     });
     expect(r.error?.issues.map((i) => i.path.join('.'))).toEqual(['textePresente', 'valideJusquau']);
+  });
+
+  describe('échéance déjà passée (N-09)', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('refusée avec un message clair ; aujourd’hui reste permis', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 11, 3, 12));
+      const passe = formulaireConsentementSchema.safeParse({
+        ...base,
+        date: '2026-01-10',
+        valideJusquau: '2026-12-02',
+      });
+      expect(passe.error?.issues.map((i) => i.path.join('.'))).toEqual(['valideJusquau']);
+      expect(passe.error?.issues[0]?.message).toMatch(/déjà passée/);
+      expect(formulaireConsentementSchema.safeParse({ ...base, valideJusquau: '2026-12-03' }).success).toBe(
+        true,
+      );
+      expect(formulaireConsentementSchema.safeParse({ ...base, valideJusquau: '' }).success).toBe(true);
+    });
   });
 
   it('signature requise et au bon format', () => {

@@ -166,7 +166,7 @@ export const utilisateurSchema = z.object({
   derniereConnexion: horodatageSchema.optional(),
   /**
    * Révocation de session (S-10) : tout jeton d'identité émis (`auth_time`) avant cet instant est refusé
-   * par l'API. Écrit uniquement par le serveur (désactivation, réinitialisation MFA, rattachement portail).
+   * par l'API. Écrit uniquement par le serveur (désactivation, réinitialisation MFA).
    */
   jetonsValidesApres: horodatageSchema.optional(),
 });

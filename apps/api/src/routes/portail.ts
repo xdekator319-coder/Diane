@@ -4,9 +4,11 @@
  * POST   /api/portail/inscription                 public (module autoInscription) — réponse neutre
  * POST   /api/portail/pre-demande                 bénéficiaire sans dossier, adresse vérifiée — pré-dossier +
  *                                                 détection de doublons
- * POST   /api/portail/acces                       personnel rédacteur de la fiche — crée/lie le compte bénéficiaire
- *                                                 à l'adresse de la fiche (N-15) ; un compte existant est d'abord
- *                                                 repris en main (mot de passe, sessions, lien : N-01)
+ * POST   /api/portail/acces                       personnel rédacteur de la fiche — crée et lie un compte bénéficiaire
+ *                                                 NEUF à l'adresse de la fiche (N-15) ; un compte existant n'est
+ *                                                 jamais réutilisé : il est supprimé puis remplacé (R-03, R-07)
+ * POST   /api/portail/acces/retrait               même rédacteur, ou validation des pré-dossiers sur un
+ *                                                 pré-dossier — supprime le compte lié (R-01, R-08)
  * POST   /api/portail/reservations                bénéficiaire d'un dossier `actif` (module priseRdv, N-03) —
  *                                                 transaction créneau → rendez-vous
  * DELETE /api/portail/reservations/:rendezVousId  bénéficiaire — annulation
@@ -27,9 +29,11 @@ import {
   peutTraiterPreDossiers,
   requeteAccesPortailSchema,
   requeteInscriptionSchema,
+  requeteRetraitAccesPortailSchema,
   requetePreDemandeSchema,
   requeteReservationSchema,
   reponseAccesPortailSchema,
+  reponseRetraitAccesPortailSchema,
   ROLES_PERSONNEL,
   reponsePreDemandeSchema,
   reponseReservationSchema,
@@ -45,11 +49,17 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 
 import type { AppEnv } from '../env';
-import { acteurDepuisDoc } from '../lib/acteur';
+import { acteurDepuisDoc, normaliserCourriel, type ActeurApi } from '../lib/acteur';
 import { ecritureAudit } from '../lib/audit';
 import { authentifier, exigerRole } from '../lib/auth';
 import { lireConfigPubliqueEnCache, lireConfigs } from '../lib/config';
-import { contexteDossier, dossierDepuisDoc } from '../lib/dossiers';
+import {
+  ecrituresAnnulationReservations,
+  estReservationEnLigneActive,
+  STATUTS_RDV_ACTIFS,
+  supprimerCompteAuth,
+} from '../lib/comptes-portail';
+import { contexteDossier, dossierDepuisDoc, type DossierServeur } from '../lib/dossiers';
 import { ErreurHttp } from '../lib/erreurs';
 import {
   enMs,
@@ -63,10 +73,9 @@ import {
   type Ecriture,
   type Firestore,
 } from '../lib/firestore';
-import { ErreurIdentite } from '../lib/identite';
+import { ErreurIdentite, type CompteAuth, type Identite } from '../lib/identite';
 import { ipClient, LIMITES, limiteMemoire, verifierLimite, verifierLimites } from '../lib/limites';
 import { ecritureNotification, lienDossier } from '../lib/notifications';
-import { normaliserCourriel, prendrePossessionCompte } from '../lib/rattachement';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { dateLocaleFuseau, moisFuseau } from '../lib/temps';
 import { lireJson, lireParametres } from '../lib/validation';
@@ -156,7 +165,8 @@ routesPortail.post('/inscription', async (c) => {
         type: 'creer',
         chemin: `utilisateurs/${uid}`,
         donnees: {
-          courriel: corps.courriel,
+          // R-02 : forme normalisée, comparée à l'adresse du jeton par l'API et les règles.
+          courriel: normaliserCourriel(corps.courriel),
           nom: corps.nom,
           prenom: corps.prenom,
           role: 'beneficiaire',
@@ -484,6 +494,88 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
 // Accès au portail pour un dossier existant
 // ---------------------------------------------------------------------------
 
+/** Statuts d'un dossier dont le compte lié ne peut pas être supprimé pour en ouvrir un autre. */
+const STATUTS_LIEN_OUVERT: readonly string[] = ['actif', 'en_attente', 'pre_dossier'];
+
+/**
+ * R-03, R-07 : supprime le compte existant à l'adresse de la fiche (profil puis compte d'authentification)
+ * pour qu'un compte neuf soit créé. Refus (409, rien de modifié) : compte du personnel, compte lié à un
+ * pré-dossier en attente ou à un autre dossier actif ou en attente. Les dossiers refusés, clos ou archivés qui
+ * le référencent encore sont détachés (`beneficiaireUid: null`) dans le même commit que la suppression du profil.
+ */
+async function supprimerCompteExistant(
+  fs: Firestore,
+  idt: Identite,
+  compte: CompteAuth,
+  dossier: DossierServeur,
+  a: ActeurApi,
+): Promise<void> {
+  const [profil, lies] = await Promise.all([
+    fs.lire(`utilisateurs/${compte.uid}`),
+    fs.requete({
+      collection: 'dossiers',
+      filtres: [['beneficiaireUid', '==', compte.uid]],
+      champs: ['statut', 'beneficiaireUid'],
+      limite: 20,
+    }),
+  ]);
+  if (
+    (profil && profil.donnees.role !== 'beneficiaire') ||
+    (ROLES_PERSONNEL as readonly unknown[]).includes(compte.revendications.role)
+  ) {
+    throw new ErreurHttp('conflit', 'Cette adresse appartient à un compte du personnel.');
+  }
+  if (lies.some((d) => d.donnees.statut === 'pre_dossier')) {
+    throw new ErreurHttp(
+      'conflit',
+      'Un pré-dossier en attente est lié au compte existant à cette adresse : traitez-le d’abord (validation, fusion ou refus).',
+    );
+  }
+  if (lies.some((d) => STATUTS_LIEN_OUVERT.includes(String(d.donnees.statut)))) {
+    throw new ErreurHttp('conflit', 'Le compte existant à cette adresse est lié à un autre dossier.');
+  }
+  const ecritures: Ecriture[] = [];
+  // Précondition : un profil modifié entre-temps (pré-demande en cours) n'est pas supprimé.
+  if (profil) {
+    ecritures.push({ type: 'supprimer', chemin: profil.chemin, precondition: { majLe: profil.majLe } });
+  }
+  for (const d of lies) {
+    ecritures.push({
+      type: 'modifier',
+      chemin: d.chemin,
+      champs: { beneficiaireUid: null, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
+      precondition: { majLe: d.majLe },
+    });
+  }
+  ecritures.push(
+    ecritureAudit({
+      acteur: a,
+      action: 'suppression',
+      cible: { type: 'utilisateur', id: compte.uid, dossierId: dossier.id },
+      details: `Compte du portail existant à l’adresse de la fiche supprimé (${
+        compte.courrielVerifie ? 'adresse vérifiée' : 'adresse non vérifiée'
+      }) avant l’ouverture d’un compte neuf${lies.length > 0 ? ` ; ${lies.length} dossier(s) fermé(s) détaché(s)` : ''}`,
+    }),
+  );
+  try {
+    await fs.ecrireLot(ecritures);
+  } catch (e) {
+    if (e instanceof ErreurFirestore && e.estConflit) {
+      throw new ErreurHttp('conflit', 'Le compte existant a été modifié entre-temps. Réessayez.');
+    }
+    throw e;
+  }
+  try {
+    await supprimerCompteAuth(idt, compte.uid);
+  } catch {
+    // Profil déjà supprimé : le compte n'ouvre plus rien ; un nouvel essai le retrouvera et le supprimera.
+    throw new ErreurHttp(
+      'service_indisponible',
+      'Le compte existant n’a pas pu être supprimé : aucun compte n’a été ouvert. Réessayez.',
+    );
+  }
+}
+
 routesPortail.post('/acces', authentifier(), async (c) => {
   const corps = await lireJson(c, requeteAccesPortailSchema);
   const a = c.var.acteur;
@@ -517,13 +609,16 @@ routesPortail.post('/acces', authentifier(), async (c) => {
   }
 
   const idt = identiteServeur(c.env);
-  const compte = await idt.chercherParCourriel(corps.courriel);
+  const compte = await idt.chercherParCourriel(courrielFiche);
 
   if (dossier.beneficiaireUid) {
     if (!compte || compte.uid !== dossier.beneficiaireUid) {
-      throw new ErreurHttp('conflit', 'Ce dossier est déjà lié à un autre compte.');
+      throw new ErreurHttp(
+        'conflit',
+        'Ce dossier est déjà lié à un autre compte du portail. Retirez d’abord l’accès au portail, puis rouvrez-le.',
+      );
     }
-    const invitation = await inviterParCourriel(idt, c.env, corps.courriel, corps.envoyerInvitation);
+    const invitation = await inviterParCourriel(idt, c.env, courrielFiche, corps.envoyerInvitation);
     await fs.ecrireLot([
       ecritureAudit({
         acteur: a,
@@ -536,79 +631,65 @@ routesPortail.post('/acces', authentifier(), async (c) => {
       reponseAccesPortailSchema.parse({
         uid: compte.uid,
         existant: true,
+        compteRemplace: false,
         courrielEnvoye: invitation.courrielEnvoye,
         ...(invitation.lien ? { lienMotDePasse: invitation.lien } : {}),
       }),
     );
   }
 
+  // R-03 : un compte existant n'est jamais lié ; il est supprimé, puis un compte neuf est créé.
+  if (compte) await supprimerCompteExistant(fs, idt, compte, dossier, a);
+
   const identite = (dossier.donnees.identite ?? {}) as { nom?: string; prenom?: string };
-  const ecritures: Ecriture[] = [];
+  const rendezVous = await fs.requete({
+    collection: 'rendezVous',
+    filtres: [['dossierId', '==', dossier.id]],
+    champs: ['beneficiaireUid', 'reserveEnLigne'],
+    limite: 200,
+  });
   let uid: string;
-  let cree = false;
-  let invitation: { courrielEnvoye: boolean; lien?: string } | null = null;
-  if (compte) {
-    // S-01 : on ne lie à un dossier qu'un compte dont l'adresse a été vérifiée par son titulaire.
-    if (!compte.courrielVerifie) {
-      throw new ErreurHttp(
-        'conflit',
-        'Ce compte n’a pas confirmé son adresse courriel : il ne peut pas être lié au dossier.',
-      );
-    }
-    const profil = await fs.lire(`utilisateurs/${compte.uid}`);
-    if (
-      (profil && profil.donnees.role !== 'beneficiaire') ||
-      (ROLES_PERSONNEL as readonly unknown[]).includes(compte.revendications.role)
-    ) {
-      throw new ErreurHttp('conflit', 'Cette adresse appartient à un compte du personnel.');
-    }
-    if (profil && typeof profil.donnees.dossierId === 'string' && profil.donnees.dossierId !== dossier.id) {
-      throw new ErreurHttp('conflit', 'Ce compte est déjà lié à un autre dossier.');
-    }
-    uid = compte.uid;
-    // N-01 : le compte a pu être créé par un tiers avec l'adresse de la personne. Avant de le lier : mot de
-    // passe remplacé, sessions révoquées, lien de définition du mot de passe envoyé à l'adresse. Un échec
-    // lève une erreur ici : rien n'est lié.
-    invitation = await prendrePossessionCompte(idt, c.env, uid, compte.courriel ?? corps.courriel);
-    if (profil) {
-      ecritures.push({
-        type: 'modifier',
-        chemin: `utilisateurs/${uid}`,
-        champs: { dossierId: dossier.id, jetonsValidesApres: HEURE_SERVEUR, modifieLe: HEURE_SERVEUR },
-        precondition: { majLe: profil.majLe },
-      });
-    } else {
-      ecritures.push(
-        profilBeneficiaire(uid, corps.courriel, identite, dossier.id, a.uid, { jetonsValidesApres: true }),
-      );
-    }
-    if (compte.revendications.role !== 'beneficiaire') {
-      await idt.definirRevendications(uid, { ...compte.revendications, role: 'beneficiaire' });
-    }
-  } else {
+  try {
     uid = await idt.creerCompte({
-      courriel: corps.courriel,
+      courriel: courrielFiche,
       courrielVerifie: true,
       nomAffiche: `${identite.prenom ?? ''} ${identite.nom ?? ''}`.trim(),
     });
-    cree = true;
-    ecritures.push(profilBeneficiaire(uid, corps.courriel, identite, dossier.id, a.uid));
+  } catch (e) {
+    // Compte recréé à cette adresse entre-temps (inscription en ligne) : rien n'est lié.
+    if (e instanceof ErreurIdentite && e.code === 'EMAIL_EXISTS') {
+      throw new ErreurHttp('conflit', 'Un compte vient d’être créé à cette adresse. Réessayez.');
+    }
+    throw e;
   }
-
-  ecritures.push({
-    type: 'modifier',
-    chemin: `dossiers/${dossier.id}`,
-    champs: { beneficiaireUid: uid, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
-    precondition: { majLe: dossier.majLe },
-  });
+  const ecritures: Ecriture[] = [
+    profilBeneficiaire(uid, courrielFiche, identite, dossier.id, a.uid),
+    {
+      type: 'modifier',
+      chemin: `dossiers/${dossier.id}`,
+      champs: { beneficiaireUid: uid, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
+      precondition: { majLe: dossier.majLe },
+    },
+  ];
+  // Rendez-vous du dossier posés par l'équipe sans compte lié (ou détachés par un retrait d'accès) : ils
+  // suivent le compte neuf, puisque le portail les lit par `beneficiaireUid` (leur `visiblePortail` décide
+  // toujours). Les réservations en ligne d'un compte retiré restent détachées.
+  for (const r of rendezVous) {
+    if (r.donnees.reserveEnLigne === true || typeof r.donnees.beneficiaireUid === 'string') continue;
+    ecritures.push({
+      type: 'modifier',
+      chemin: r.chemin,
+      champs: { beneficiaireUid: uid, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
+    });
+  }
   ecritures.push(
     ecritureAudit({
       acteur: a,
       action: 'creation',
       cible: { type: 'utilisateur', id: uid, dossierId: dossier.id },
-      details: cree
-        ? 'Compte du portail créé et lié au dossier (adresse de la fiche)'
-        : 'Compte existant lié au dossier (adresse de la fiche) : mot de passe remplacé, sessions révoquées, lien de définition du mot de passe envoyé',
+      details: compte
+        ? 'Compte du portail neuf créé et lié au dossier (adresse de la fiche), en remplacement du compte existant supprimé'
+        : 'Compte du portail créé et lié au dossier (adresse de la fiche)',
     }),
   );
   // N-15 : le référent (à défaut, le premier membre de l'équipe) est prévenu de l'ouverture du portail.
@@ -619,54 +700,55 @@ routesPortail.post('/acces', authentifier(), async (c) => {
         destinataireId: responsable,
         type: 'systeme',
         titre: `Accès au portail ouvert (${dossier.numero})`,
-        corps: 'Un compte du portail a été lié à ce dossier, à l’adresse courriel de la fiche.',
+        corps: 'Un compte du portail a été créé et lié à ce dossier, à l’adresse courriel de la fiche.',
         lien: lienDossier(dossier.id),
         dossierId: dossier.id,
       }),
     );
   }
   try {
-    if (cree) await idt.definirRevendications(uid, { role: 'beneficiaire' });
+    await idt.definirRevendications(uid, { role: 'beneficiaire' });
     await fs.ecrireLot(ecritures);
   } catch (e) {
-    if (cree) await idt.supprimer(uid).catch(() => undefined);
+    await idt.supprimer(uid).catch(() => undefined);
     if (e instanceof ErreurFirestore && e.estConflit) {
       throw new ErreurHttp('conflit', 'Le dossier a été modifié entre-temps. Réessayez.');
     }
     throw e;
   }
 
-  invitation ??= await inviterParCourriel(idt, c.env, corps.courriel, corps.envoyerInvitation);
+  // Compte remplacé : le lien part toujours (seule la boîte de la fiche fait foi), quel que soit le choix.
+  const invitation = await inviterParCourriel(idt, c.env, courrielFiche, corps.envoyerInvitation || !!compte);
   return c.json(
     reponseAccesPortailSchema.parse({
       uid,
-      existant: !cree,
+      existant: false,
+      compteRemplace: !!compte,
       courrielEnvoye: invitation.courrielEnvoye,
       ...(invitation.lien ? { lienMotDePasse: invitation.lien } : {}),
     }),
-    cree ? 201 : 200,
+    201,
   );
 });
 
+/** Profil d'un compte bénéficiaire neuf ; courriel normalisé (R-02 : comparé à celui du jeton). */
 function profilBeneficiaire(
   uid: string,
   courriel: string,
   identite: { nom?: string; prenom?: string },
   dossierId: string,
   par: string,
-  o: { jetonsValidesApres?: boolean } = {},
 ): Ecriture {
   return {
     type: 'creer',
     chemin: `utilisateurs/${uid}`,
     donnees: {
-      courriel,
+      courriel: normaliserCourriel(courriel),
       nom: identite.nom || '—',
       prenom: identite.prenom || '—',
       role: 'beneficiaire',
       actif: true,
       dossierId,
-      ...(o.jetonsValidesApres ? { jetonsValidesApres: HEURE_SERVEUR } : {}),
       creeLe: HEURE_SERVEUR,
       creePar: par,
       modifieLe: HEURE_SERVEUR,
@@ -675,10 +757,177 @@ function profilBeneficiaire(
 }
 
 // ---------------------------------------------------------------------------
+// Retrait de l'accès au portail (R-01, R-08)
+// ---------------------------------------------------------------------------
+
+routesPortail.post('/acces/retrait', authentifier(), async (c) => {
+  const corps = await lireJson(c, requeteRetraitAccesPortailSchema);
+  const a = c.var.acteur;
+  if (!estPersonnel(a.role)) throw new ErreurHttp('acces_refuse');
+  const fs = firestoreServeur(c.env);
+  await verifierLimite(c.env, fs, LIMITES.accesPortailUid, a.uid);
+
+  const doc = await fs.lire(`dossiers/${corps.dossierId}`);
+  if (!doc) throw new ErreurHttp('introuvable', 'Dossier introuvable.');
+  const dossier = dossierDepuisDoc(doc);
+  const ctx = contexteDossier(dossier, { securite: c.var.configSecurite });
+  if (!peut(a, 'dossier.lireBase', ctx)) throw new ErreurHttp('introuvable', 'Dossier introuvable.');
+  // Mêmes droits que « Accès au portail » ; sur un pré-dossier, ceux de sa validation (accueil compris).
+  const autorise =
+    peut(a, 'dossier.modifierBase', ctx) ||
+    (dossier.statut === 'pre_dossier' &&
+      peut(a, 'dossier.piloter', { ...ctx, pilotage: 'validation_pre_dossier' }));
+  if (!autorise) throw new ErreurHttp('acces_refuse');
+
+  const uid = dossier.beneficiaireUid;
+  if (!uid) return c.json(reponseRetraitAccesPortailSchema.parse({ ok: true, retire: false }));
+
+  const idt = identiteServeur(c.env);
+  const [profil, compte, rendezVous, pieces, lies] = await Promise.all([
+    fs.lire(`utilisateurs/${uid}`),
+    idt.lire(uid),
+    fs.requete({ collection: 'rendezVous', filtres: [['dossierId', '==', dossier.id]], limite: 200 }),
+    // R-04 : pièces déposées par le compte d'un pré-dossier (au plus PLAFOND_PIECES_PRE_DOSSIER en principe).
+    dossier.statut === 'pre_dossier'
+      ? fs.requete(
+          {
+            collection: 'documents',
+            filtres: [['deposePar', '==', uid]],
+            champs: ['visiblePortail', 'deposePar'],
+            limite: 100,
+          },
+          { parent: `dossiers/${dossier.id}` },
+        )
+      : Promise.resolve([]),
+    fs.requete({
+      collection: 'dossiers',
+      filtres: [['beneficiaireUid', '==', uid]],
+      champs: ['statut', 'beneficiaireUid'],
+      limite: 20,
+    }),
+  ]);
+  // Jamais un compte du personnel ; jamais un compte encore lié à un autre dossier ouvert : détaché seulement.
+  const personnel =
+    (!!profil && profil.donnees.role !== 'beneficiaire') ||
+    (ROLES_PERSONNEL as readonly unknown[]).includes(compte?.revendications.role);
+  const autreLien = lies.some(
+    (d) => d.id !== dossier.id && STATUTS_LIEN_OUVERT.includes(String(d.donnees.statut)),
+  );
+  const supprimer = !personnel && !autreLien;
+
+  const ecritures: Ecriture[] = [];
+  if (profil && supprimer) {
+    ecritures.push({ type: 'supprimer', chemin: profil.chemin, precondition: { majLe: profil.majLe } });
+  } else if (profil && profil.donnees.dossierId === dossier.id) {
+    ecritures.push({
+      type: 'modifier',
+      chemin: profil.chemin,
+      champs: { dossierId: SUPPRIMER, modifieLe: HEURE_SERVEUR },
+      precondition: { majLe: profil.majLe },
+    });
+  }
+  ecritures.push({
+    type: 'modifier',
+    chemin: `dossiers/${dossier.id}`,
+    champs: { beneficiaireUid: null, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
+    precondition: { majLe: dossier.majLe },
+  });
+
+  // Rendez-vous : réservations en ligne d'un pré-dossier annulées (identité non établie : N-03, R-04) ; les
+  // autres sont détachés du compte (« Accès au portail » les rattachera au compte neuf).
+  const duCompte = rendezVous.filter((r) => r.donnees.beneficiaireUid === uid);
+  const annules =
+    dossier.statut === 'pre_dossier' ? duCompte.filter((r) => estReservationEnLigneActive(r)) : [];
+  ecritures.push(
+    ...(await ecrituresAnnulationReservations(fs, annules, {
+      acteurUid: a.uid,
+      titre: `Rendez-vous réservé en ligne annulé (accès au portail retiré, ${dossier.numero})`,
+      corps: 'L’identité de la personne n’a pas pu être établie : le créneau a été libéré.',
+    })),
+  );
+  for (const r of duCompte) {
+    if (annules.includes(r)) continue;
+    ecritures.push({
+      type: 'modifier',
+      chemin: r.chemin,
+      champs: { beneficiaireUid: null, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
+    });
+  }
+
+  // R-04 : sur un pré-dossier, les pièces déposées par ce compte ne sont plus visibles au portail (le compte
+  // neuf ne les voit pas comme les siennes) ; l'équipe les relit et les rend visibles au besoin.
+  const masquees = pieces.filter((p) => p.donnees.deposePar === uid && p.donnees.visiblePortail !== false);
+  for (const p of masquees) {
+    ecritures.push({
+      type: 'modifier',
+      chemin: p.chemin,
+      champs: { visiblePortail: false, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
+    });
+  }
+
+  ecritures.push(
+    ecritureAudit({
+      acteur: a,
+      action: supprimer ? 'suppression' : 'modification',
+      cible: { type: 'utilisateur', id: uid, dossierId: dossier.id },
+      details: `Accès au portail retiré : ${
+        supprimer
+          ? 'compte du portail supprimé (compte et profil)'
+          : personnel
+            ? 'compte du personnel détaché, conservé'
+            : 'compte détaché, conservé (lié à un autre dossier ouvert)'
+      }${annules.length ? ` ; ${annules.length} rendez-vous réservé(s) en ligne annulé(s)` : ''}${
+        masquees.length ? ` ; ${masquees.length} pièce(s) déposée(s) par ce compte masquée(s) au portail` : ''
+      }`,
+    }),
+  );
+  const responsable = dossier.referentId ?? dossier.equipeIds[0] ?? null;
+  if (responsable && responsable !== a.uid) {
+    ecritures.push(
+      ecritureNotification({
+        destinataireId: responsable,
+        type: 'systeme',
+        titre: `Accès au portail retiré (${dossier.numero})`,
+        corps:
+          'Le compte du portail lié à ce dossier a été retiré. « Accès au portail » ouvre un compte neuf.',
+        lien: lienDossier(dossier.id),
+        dossierId: dossier.id,
+      }),
+    );
+  }
+  try {
+    await fs.ecrireLot(ecritures);
+  } catch (e) {
+    if (e instanceof ErreurFirestore && e.estConflit) {
+      throw new ErreurHttp('conflit', 'Le dossier a été modifié entre-temps. Réessayez.');
+    }
+    throw e;
+  }
+  if (supprimer) {
+    // Après le commit (R-08) : un échec laisse un compte sans profil, qui n'ouvre plus rien.
+    await supprimerCompteAuth(idt, uid).catch((e: unknown) => {
+      console.error(
+        JSON.stringify({
+          niveau: 'erreur',
+          message: `Retrait de l’accès au portail : compte ${uid} non supprimé (${(e as Error).message})`,
+        }),
+      );
+    });
+  }
+  return c.json(
+    reponseRetraitAccesPortailSchema.parse({
+      ok: true,
+      retire: true,
+      rendezVousAnnules: annules.length,
+      piecesMasquees: masquees.length,
+    }),
+  );
+});
+
+// ---------------------------------------------------------------------------
 // Réservations
 // ---------------------------------------------------------------------------
 
-const STATUTS_RDV_ACTIFS = ['planifie', 'confirme'];
 /** Statuts de dossier ouvrant la réservation en ligne (N-03 ; pré-dossier : adresse vérifiée exigée). */
 const STATUTS_RESERVATION_EN_LIGNE = ['actif', 'pre_dossier'] as const;
 
@@ -701,8 +950,8 @@ routesPortail.post('/reservations', authentifier(), exigerRole('beneficiaire'), 
       if (!creneau || creneau.donnees.statut !== 'libre') throw new ErreurHttp('creneau_indisponible');
       if (!docDossier || docDossier.donnees.beneficiaireUid !== a.uid) throw new ErreurHttp('acces_refuse');
       // N-03 : réservation en ligne sur un dossier actif, ou sur un pré-dossier (premier créneau dès la
-      // pré-demande) si l'adresse du compte est vérifiée ; jamais en attente, refusé, clos ou archivé. À la
-      // fusion, une réservation faite depuis le pré-dossier est annulée si le compte n'est pas rattaché.
+      // pré-demande) si l'adresse du compte est vérifiée ; jamais en attente, refusé, clos ou archivé. Une
+      // réservation faite depuis le pré-dossier est annulée à la fusion et au retrait de l'accès (R-04).
       const statutDossier = docDossier.donnees.statut;
       if (statutDossier === 'pre_dossier' && !c.var.jeton.courrielVerifie) {
         throw new ErreurHttp(

@@ -60,8 +60,8 @@ réinitialisé (S-10) ; jeton encore accepté par l'API jusqu'à une heure aprè
 
 L'audit a relevé des chemins de liaison inter-dossiers (S-01 à S-03, S-07, S-08) dont les correctifs relèvent
 de la vague 6 : consulter le rapport et l'historique du dépôt pour savoir lesquels sont corrigés dans la
-version déployée. **Tant que les correctifs du contre-audit (S-01, N-01 à N-05) n'ont pas été relus par un tiers, laisser le
-module `autoInscription` désactivé** (bascule réservée au super administrateur).
+version déployée. **Tant que les correctifs de la relecture du contre-audit (R-01 à R-08, voir `audits/SUIVI.md`) n'ont pas été
+relus par un tiers, laisser le module `autoInscription` désactivé** (bascule réservée au super administrateur).
 
 ### 2.3 API, fichiers, navigateur
 

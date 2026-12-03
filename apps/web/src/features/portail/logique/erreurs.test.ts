@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ErreurApi } from '@/lib/api';
 
-import { messageErreurPortail } from './erreurs';
+import { ErreurPortail, messageErreurPortail } from './erreurs';
 
 describe('messageErreurPortail', () => {
   it('N-03 : pré-demande refusée faute d’adresse confirmée', () => {
@@ -30,6 +30,11 @@ describe('messageErreurPortail', () => {
     expect(messageErreurPortail(new ErreurApi('acces_refuse'), 'general')).toBe(
       'Cette action n’est pas possible pour le moment.',
     );
+  });
+
+  it('message déjà rédigé pour la personne : affiché tel quel, quel que soit le contexte', () => {
+    const e = new ErreurPortail('quota_depasse', 'Limite de votre demande atteinte.');
+    expect(messageErreurPortail(e, 'envoi_fichier')).toBe('Limite de votre demande atteinte.');
   });
 
   it('erreur inconnue : message de repli', () => {

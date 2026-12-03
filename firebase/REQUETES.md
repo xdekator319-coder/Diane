@@ -12,6 +12,9 @@ Exemples en SDK modulaire (`firebase/firestore`). `uid` = `auth.currentUser.uid`
 
 - **Personnel** : toute opération exige compte actif, claim `role` == `utilisateurs/{uid}.role`, et 2FA TOTP
   (`sign_in_second_factor == 'totp'`) sauf si `config/securite.mfaObligatoire == false`. Le bénéficiaire n'a pas de 2FA exigé.
+- **Bénéficiaire** (R-02, R-03) : compte actif, claim concordant, et courriel du jeton (`email`) == `utilisateurs/{uid}.courriel`, casse
+  ignorée. Sinon TOUT est refusé (`permission-denied`), lectures comprises, sauf `utilisateurs/{uid}` (soi-même) et `config/*`. Après un
+  changement d'adresse fait hors de l'API, le compte n'a plus accès tant que l'API n'a pas remis le profil en accord.
 - **Champs d'audit** (tout document métier) :
   - création : `creeLe: serverTimestamp()`, `creePar: uid`, `modifieLe: serverTimestamp()`, `modifiePar: uid` (les quatre obligatoires) ;
   - mise à jour : `modifieLe: serverTimestamp()`, `modifiePar: uid` **à chaque écriture** ; `creeLe`/`creePar` jamais modifiés.
@@ -25,7 +28,7 @@ Exemples en SDK modulaire (`firebase/firestore`). `uid` = `auth.currentUser.uid`
 | Collection | Champs réservés à l'API / au serveur |
 | :-- | :-- |
 | `utilisateurs` (dont `jetonsValidesApres`, `origine`), `equipe`, `config/*`, `statistiques/*`, `courriels`, `limites/*`, `systeme/*`, `…/interne/*` | tout (aucune écriture client ; `systeme/*` et `limites/*` : aucune lecture non plus) |
-| `dossiers` | `numero`, `canal`, `creeLe`, `creePar` après création ; `beneficiaireUid` (toujours `null` à la création, puis immuable) ; `statut: 'pre_dossier'` |
+| `dossiers` | `numero`, `canal`, `creeLe`, `creePar` après création ; `beneficiaireUid` (toujours `null` à la création, puis immuable) ; `statut: 'pre_dossier'` ; `pre_dossier → actif\|en_attente` tant que `beneficiaireUid` est renseigné (R-01) ; `pre_dossier → clos` (R-08) |
 | `…/documents` | `fichier` (et donc `fichier.sha256`), `sha256`, `alertesEnvoyees`, `alertesPour`, `fusionDepuis`, `origine` après création |
 | `…/foyer` | `fusionDepuis` (fusion de dossiers = API) |
 | `…/notes` | `auteurId`, `auteurNom` (= « prénom nom » du profil `utilisateurs/{uid}`, tronqué à 200), `creeLe` après création |
@@ -83,7 +86,7 @@ Structures validées (S-16) : `identite` (9 clés connues, `nom`/`prenom` 1–20
 | `domaines`, `dernierContactLe` | superadmin, admin `dossiers≥1`, intervenant de l'équipe (**pas l'accueil**) |
 | `urgenceGlobale`, `urgences` | superadmin, admin `dossiers≥2`, intervenant de l'équipe |
 | `statut`, `cloture`, `archiveLe`, `referentId`, `equipeIds`, `ouvertLe`, `conservationJusquau` | superadmin, admin `dossiers≥2` ou `assignations≥2`, intervenant de l'équipe |
-| accueil (pilotage limité) | `statut` uniquement `pre_dossier → actif|refuse` ; `ouvertLe = serverTimestamp()` sur un pré-dossier ; `referentId` + `equipeIds` où l'équipe ne **gagne** que le nouveau référent et ne **perd** que l'ancien (sur tout dossier ouvert : la matrice `dossier.piloter`, contexte `referent`, ne le limite pas aux pré-dossiers) |
+| accueil (pilotage limité) | `statut` uniquement `pre_dossier → actif|refuse` (`actif` : sans compte lié, R-01) ; `ouvertLe = serverTimestamp()` sur un pré-dossier ; `referentId` + `equipeIds` où l'équipe ne **gagne** que le nouveau référent et ne **perd** que l'ancien (sur tout dossier ouvert : la matrice `dossier.piloter`, contexte `referent`, ne le limite pas aux pré-dossiers) |
 
 **Équipe et référent (Q-08, S-02)** : jamais de tableau `equipeIds` complet (il écraserait une modification concurrente ou hors ligne) ;
 `arrayUnion` / `arrayRemove` uniquement, **au plus un ajout et au plus un retrait par écriture**, l'ajout étant un membre habilité. Ajout et
@@ -91,10 +94,16 @@ retrait dans la même écriture : seulement le remplacement du référent (gagne
 dans un lot (`arrayUnion` puis `arrayRemove`) sont évalués sur l'état final. Le web découpe un changement en étapes (`etapesEquipe`,
 fiche/logique.ts) : **une étape par membre retiré** (`arrayRemove(a, b)` dans une même écriture est refusé).
 
-**Validation d'un pré-dossier lié à un compte (N-02)** : `pre_dossier → actif|en_attente` alors que `beneficiaireUid` est renseigné exige
-`coordonnees.courriel` (après l'écriture) == `utilisateurs/{beneficiaireUid}.courriel`. L'intervenant qui valide la fiche valide donc
-l'adresse du compte : corriger `coordonnees.courriel` dans la même écriture si la fiche diffère, ou retirer d'abord l'accès au portail
-par l'API (compte détaché, `beneficiaireUid: null`). Compte introuvable : refus. `pre_dossier → refuse` : aucun contrôle.
+**Validation d'un pré-dossier lié à un compte (R-01, R-02)** : `pre_dossier → actif|en_attente` est **refusé** tant que `beneficiaireUid`
+est renseigné, quel que soit le rôle et même si les courriels concordent (le compte a été créé par qui a rempli la pré-demande). Ordre
+des appels du web :
+1. `POST /api/portail/acces/retrait` (API) : supprime le compte et remet `beneficiaireUid: null` sur le dossier ;
+2. validation par le client (`statut: 'actif'|'en_attente'`, référent, `ouvertLe`), écriture ci-dessous ;
+3. « Accès au portail » (API) pour rouvrir le portail : compte **neuf** à l'adresse de la fiche.
+
+Valider sans l'étape 1 : `permission-denied`. `pre_dossier → refuse` reste permis avec un compte lié. Le client ne pose jamais
+`beneficiaireUid` lui-même (immuable). **Sorties d'un pré-dossier (R-08)** : uniquement `actif`, `en_attente` (sans compte lié) ou
+`refuse` ; `clos` n'est posable que depuis `actif` ou `en_attente`.
 
 **Dossier fermé (Q-20)** : `clos`, `archive`, `refuse` sont en lecture seule ; seules écritures permises : réouverture (`statut: 'actif'`,
 `cloture: deleteField()`, pilotes), archivage d'un dossier clos (`archiveLe`), `conservationJusquau` (pilotes). Notes et messages refusés.
@@ -110,7 +119,10 @@ Résumé `consentement` = exactement `{ statut: 'absent'|'valide'|'retire'|'expi
 
 **Résumé « valide » (N-09)** : toute écriture client qui **modifie** `consentement` avec `statut: 'valide'` doit porter `pieceId`, et la pièce
 doit, **après le lot** : exister, ne pas porter `revocation`, avoir les mêmes `partageEquipe` / `partagePartenaires` que le résumé, et
-`valideJusquau` == `expireLe` (tous deux absents, ou égaux). La pièce peut être créée dans le même lot que le résumé. Un résumé non modifié
+`valideJusquau` == `expireLe` (tous deux absents, ou égaux), et ne pas être échue : `valideJusquau` absent, ou encore valable à l'heure
+du serveur (date incluse ; tolérance de fuseau : refus 36 h après minuit UTC de cette date, soit 7 à 8 h après la fin du jour à Toronto ;
+date impossible : refus). Un résumé `expire` ne repasse donc pas à `valide` sur la même pièce échue : recueillir une nouvelle pièce.
+La pièce peut être créée dans le même lot que le résumé. Un résumé non modifié
 (données antérieures sans `pieceId`) n'est pas revalidé ; `absent`, `retire`, `expire` restent posables sans pièce. Révoquer la pièce citée
 par un résumé `valide` exige de réécrire le résumé dans le même lot (sur une autre pièce valide, ou `retire`), sinon la révocation est refusée.
 
@@ -179,9 +191,12 @@ query(docs, where('visiblePortail', '==', true), orderBy('creeLe', 'desc'));
 ```
 
 `sensibilite` doit être dérivée de `categorie` (`identite`, `domicile`, `consentement` → `administratif` ; le reste → `sensible`).
-Personnel : création avec `origine: 'equipe'`, sans `fichier`. Bénéficiaire (module `depotPieces` actif) : création avec `origine: 'portail'`,
-`visiblePortail: true`, `statut` ∈ {`depose`,`demande`}, `deposePar` absent ou = `uid`, sans `demandePar` ni `fichier`, puis téléversement via
-`PUT /api/fichiers/:dossierId/:documentId`. Aucune mise à jour bénéficiaire. Aucune suppression client (API).
+Personnel : création avec `origine: 'equipe'`, sans `fichier`. Bénéficiaire (module `depotPieces` actif) **titulaire d'un dossier `actif`
+ou `en_attente`** : création avec `origine: 'portail'`, `visiblePortail: true`, `statut` ∈ {`depose`,`demande`}, `deposePar` absent ou =
+`uid`, sans `demandePar` ni `fichier`, puis téléversement via `PUT /api/fichiers/:dossierId/:documentId`. **Pré-dossier (R-06)** : aucune
+création de fiche par le titulaire (`permission-denied`) ; la fiche d'une nouvelle pièce est créée par l'API (nombre plafonné), puis le
+fichier suit par la même route `PUT`. Fournir une pièce déjà demandée (fiche existante) passe par `PUT /api/fichiers/…` seul, sur tout
+dossier ouvert, pré-dossier compris. Aucune mise à jour bénéficiaire. Aucune suppression client (API).
 `motifRefus` (texte ≤ 500) : posé par le personnel qui peut écrire la pièce, **uniquement** avec `statut: 'refuse'` ; à effacer
 (`deleteField()`) dans la même écriture quand la pièce repasse à `valide`/`depose` (sinon refus des règles). Jamais posé par le bénéficiaire.
 Un nouveau fichier sur une pièce `refuse` (équipe ou bénéficiaire, via l'API) la repasse à `depose` et efface `motifRefus`.
@@ -327,5 +342,7 @@ omettre une entrée, ou en créer une fausse ; les actions sensibles doivent êt
   (révocation par l'API, S-10), tout jeton dont `auth_time` est antérieur est refusé partout : le client doit se reconnecter.
 - `equipe` : personnel (liste libre) ; bénéficiaire : `getDoc(doc(db, 'equipe', dossier.referentId))` uniquement.
 - `config/portail`, `config/organisme`, `config/securite`, `config/ari` : tout compte **connecté** (`getDoc`). Pas de liste. Aucune lecture
-  anonyme (N-07) : une page non connectée lit `GET /api/public/config` (API, mise en cache).
+  anonyme (N-07) : une page non connectée lit `GET /api/public/config` (API, mise en cache). Le bénéficiaire garde `securite` et `ari`
+  (N-16, réserve maintenue) : le portail lit `securite.verrouillageInactiviteMin` (verrouillage de session) et `ari.actif`,
+  `ari.audiences` (bulle Ari).
 - `statistiques` : `getDoc` de `global` (superadmin, admin ≥ 2), `pole_{domaine}` (admin ≥ 1 du pôle, ≥ 2), `intervenant_{uid}` (soi, superadmin, admin ≥ 2) ; liste : superadmin, admin ≥ 2.

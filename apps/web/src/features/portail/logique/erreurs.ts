@@ -60,8 +60,12 @@ const GENERAUX: Partial<Record<string, string>> = {
   acces_refuse: 'Cette action n’est pas possible pour le moment.',
 };
 
+/** Erreur d'API dont le message est déjà rédigé pour la personne (affiché tel quel, quel que soit le contexte). */
+export class ErreurPortail extends ErreurApi {}
+
 /** Message à afficher pour une erreur, selon le contexte. */
 export function messageErreurPortail(e: unknown, contexte: ContexteErreur = 'general'): string {
+  if (e instanceof ErreurPortail) return e.message;
   if (e instanceof ErreurApi) {
     const specifique = MESSAGES[contexte]?.[e.code];
     if (specifique) return specifique;

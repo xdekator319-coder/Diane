@@ -12,19 +12,24 @@ import { refs, useCollection } from '@/lib/firestore';
 import { cn } from '@/lib/utils';
 
 import { DetailPreDossier } from './DetailPreDossier';
-import { bilanFusion, type ResultatFusion } from './regles';
+import type { BilanTraitement } from './regles';
 
 /**
- * Bilan d'une fusion, affiché au-dessus de la file (la demande fusionnée en a disparu) jusqu'à sa
- * fermeture : compte rattaché ou non, rendez-vous annulés ou repris, et suite à donner.
+ * Bilan d'une fusion ou d'une validation avec compte, affiché au-dessus de la file (la demande en a disparu)
+ * jusqu'à sa fermeture : compte supprimé, rendez-vous annulés, contenu à vérifier, et suite à donner.
  */
-export function BilanFusion({ resultat, onFermer }: { resultat: ResultatFusion; onFermer: () => void }) {
-  const bilan = bilanFusion(resultat);
+export function BilanTraitementPreDossier({
+  bilan,
+  onFermer,
+}: {
+  bilan: BilanTraitement;
+  onFermer: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
   return (
-    <Alert ref={ref} tabIndex={-1} role="status" className="outline-none" data-testid="bilan-fusion">
-      {bilan.accesPortailARefaire ? <TriangleAlertIcon aria-hidden /> : <InfoIcon aria-hidden />}
+    <Alert ref={ref} tabIndex={-1} role="status" className="outline-none" data-testid="bilan-traitement">
+      {bilan.attention ? <TriangleAlertIcon aria-hidden /> : <InfoIcon aria-hidden />}
       <AlertTitle>{bilan.titre}</AlertTitle>
       <AlertDescription>
         {bilan.lignes.length > 0 && (
@@ -63,13 +68,13 @@ export function FilePreDossiers() {
   );
   const { donnees, chargement, erreur, accesRefuse } = useCollection(requete);
   const [selectionId, setSelectionId] = useState<string | null>(null);
-  const [bilan, setBilan] = useState<ResultatFusion | null>(null);
+  const [bilan, setBilan] = useState<BilanTraitement | null>(null);
   // Une demande traitée disparaît de la file : la sélection est alors abandonnée.
   const selection = donnees.find((d) => d.id === selectionId) ?? null;
   const avecBilan = (contenu: ReactNode) =>
     bilan ? (
       <div className="flex flex-col gap-4">
-        <BilanFusion resultat={bilan} onFermer={() => setBilan(null)} />
+        <BilanTraitementPreDossier bilan={bilan} onFermer={() => setBilan(null)} />
         {contenu}
       </div>
     ) : (
@@ -140,9 +145,10 @@ export function FilePreDossiers() {
             key={selection.id}
             dossier={selection}
             onRetour={() => setSelectionId(null)}
-            onTermine={(resultat) => {
+            onTermine={(resultatTraitement) => {
               setSelectionId(null);
-              if (resultat) setBilan(resultat);
+              // Le bilan d'un traitement précédent ne reste pas affiché après un autre traitement.
+              setBilan(resultatTraitement ?? null);
             }}
           />
         ) : (

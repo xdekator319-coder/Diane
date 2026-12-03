@@ -40,6 +40,14 @@ export function dossierFige(statut: StatutDossier): boolean {
   return statut === 'clos' || statut === 'archive' || statut === 'refuse';
 }
 
+/**
+ * Clôture proposée seulement sur un dossier en suivi (`actif`, `en_attente`) : les règles refusent `clos`
+ * depuis un pré-dossier (R-08), qui ne sort que par validation, fusion ou refus.
+ */
+export function statutPermetCloture(statut: StatutDossier): boolean {
+  return statut === 'actif' || statut === 'en_attente';
+}
+
 // ---------------------------------------------------------------------------
 // Consentement
 // ---------------------------------------------------------------------------

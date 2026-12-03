@@ -28,6 +28,7 @@ import {
   ko,
   nouveauDocument,
   ok,
+  sansRegles,
   SOUS_EMULATEUR,
   type CleActeur,
 } from './outils';
@@ -324,6 +325,42 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}/documents', () => {
         }),
       );
       await ko(deleteDoc(doc(bd(t.env, 'beneficiaire'), `${D1}/portail1`)));
+    });
+
+    // R-06 : sur un pré-dossier, la fiche d'une nouvelle pièce est créée par l'API (nombre plafonné).
+    it('pré-dossier : aucune création de fiche par le titulaire ; dossier en attente : permise', async () => {
+      const dbPre = bd(t.env, 'beneficiairePre');
+      const depotPre = (id: string) =>
+        setDoc(
+          doc(dbPre, `dossiers/P1/documents/${id}`),
+          nouveauDocument('benef-pre', {
+            origine: 'portail',
+            visiblePortail: true,
+            statut: 'demande',
+            deposePar: 'benef-pre',
+          }),
+        );
+      await ko(depotPre('b1'));
+      await ko(depotPre('b2'));
+      // Le personnel peut toujours demander une pièce sur le pré-dossier.
+      await ok(
+        setDoc(
+          doc(bd(t.env, 'accueil'), 'dossiers/P1/documents/demande1'),
+          nouveauDocument('accueil', { visiblePortail: true }),
+        ),
+      );
+      // Le titulaire ne modifie pas non plus une fiche existante (le fichier passe par l'API).
+      await ko(
+        updateDoc(doc(dbPre, 'dossiers/P1/documents/demande1'), {
+          statut: 'depose',
+          ...auditMaj('benef-pre'),
+        }),
+      );
+      // Pré-dossier validé en attente : création permise au titulaire.
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/P1'), { statut: 'en_attente' }));
+      await ok(depotPre('b3'));
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/D1'), { statut: 'en_attente' }));
+      await ok(creer('beneficiaire', 'b4', depot()));
     });
 
     it('module depotPieces désactivé : dépôt bloqué immédiatement', async () => {

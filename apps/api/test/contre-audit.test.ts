@@ -1,5 +1,6 @@
 /**
- * Contre-audit de sécurité : N-01 / N-15 (accès au portail d'un compte existant), N-07 (configuration
+ * Contre-audit de sécurité : N-15, R-03, R-07 (accès au portail ; un compte existant est supprimé et
+ * remplacé par un compte neuf, jamais réutilisé), N-07 (configuration
  * publique en cache, plafond de connexion, IPv6 regroupée par /64).
  */
 import { DEFAUT_CONFIG_PORTAIL } from '@diane/shared';
@@ -8,7 +9,6 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import { app } from '../src/app';
 import { viderCacheConfigPublique } from '../src/lib/config';
-import { HorodatageFs } from '../src/lib/firestore';
 import { prefixeIp } from '../src/lib/limites';
 import { jetonId, requeteJson, Simulateur } from './simulateur';
 
@@ -24,10 +24,10 @@ const erreur = async (r: Response): Promise<{ code: string; message: string }> =
   ((await r.json()) as { erreur: { code: string; message: string } }).erreur;
 
 // ---------------------------------------------------------------------------
-// N-15 / N-01 : POST /api/portail/acces
+// N-15 / R-03 / R-07 : POST /api/portail/acces
 // ---------------------------------------------------------------------------
 
-describe('N-15 / N-01 : accès au portail', () => {
+describe('N-15 / R-03 : accès au portail', () => {
   const COURRIEL = 'personne.fictive@exemple.test';
 
   beforeEach(() => {
@@ -103,56 +103,146 @@ describe('N-15 / N-01 : accès au portail', () => {
     expect(sim.collection('notifications')).toHaveLength(0);
   });
 
-  it('compte existant : mot de passe remplacé, sessions révoquées, lien envoyé, puis liaison', async () => {
-    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL });
-    const r = await ouvrir({ envoyerInvitation: false });
-    expect(r.status).toBe(200);
-    expect(await r.json()).toMatchObject({ uid: 'ben1', existant: true, courrielEnvoye: true });
-    const compte = sim.comptes.get('ben1')!;
-    expect(compte.motsDePasseModifies).toBe(1);
-    expect(compte.validSince).toBeDefined();
-    // Le lien est envoyé même si l'intervenant n'a pas demandé d'invitation : seule la boîte fait foi.
-    expect(sim.liensEnvoyes).toEqual([COURRIEL]);
-    expect(sim.lire('utilisateurs/ben1')).toMatchObject({ dossierId: 'd1' });
-    expect(sim.lire('utilisateurs/ben1')?.jetonsValidesApres).toBeInstanceOf(HorodatageFs);
-    expect(sim.lire('dossiers/d1')?.beneficiaireUid).toBe('ben1');
-    const audit = sim.collection('audit').map((c) => String(sim.lire(c)!.details));
-    expect(audit.some((d) => d.includes('mot de passe remplacé, sessions révoquées'))).toBe(true);
-    expect(sim.collection('notifications')).toHaveLength(1);
-  });
+  // R-03, R-07 : un compte existant n'est jamais réutilisé ; il est supprimé et remplacé par un compte neuf.
+  const nouveauUid = async (r: Response): Promise<string> => {
+    const corps = (await r.json()) as { uid: string; existant: boolean; compteRemplace: boolean };
+    expect(corps).toMatchObject({ existant: false, compteRemplace: true, courrielEnvoye: true });
+    return corps.uid;
+  };
 
-  it('compte existant sans profil : profil créé avec jetonsValidesApres', async () => {
-    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL });
-    sim.docs.delete('utilisateurs/ben1');
-    expect((await ouvrir({})).status).toBe(200);
-    expect(sim.lire('utilisateurs/ben1')).toMatchObject({ role: 'beneficiaire', dossierId: 'd1' });
-    expect(sim.lire('utilisateurs/ben1')?.jetonsValidesApres).toBeInstanceOf(HorodatageFs);
-  });
-
-  for (const panne of ['motDePasseEnEchec', 'lienEnEchec'] as const) {
-    it(`compte existant, échec (${panne}) → 503, rien n’est lié`, async () => {
-      sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL });
-      sim[panne] = true;
-      const r = await ouvrir({});
-      expect(r.status).toBe(503);
-      expect(sim.lire('dossiers/d1')?.beneficiaireUid).toBeUndefined();
-      expect(sim.lire('utilisateurs/ben1')?.dossierId).toBeUndefined();
-      expect(sim.lire('utilisateurs/ben1')?.jetonsValidesApres).toBeUndefined();
-      expect(sim.collection('notifications')).toHaveLength(0);
+  for (const verifie of [true, false]) {
+    it(`R-03 / R-07 : compte auto-inscrit sans dossier (adresse ${verifie ? '' : 'non '}vérifiée) → supprimé, compte neuf lié`, async () => {
+      sim.utilisateur(
+        'ben1',
+        { role: 'beneficiaire', courriel: COURRIEL, origine: 'auto_inscription' },
+        { emailVerified: verifie },
+      );
+      const r = await ouvrir({ envoyerInvitation: false });
+      expect(r.status).toBe(201);
+      const uid = await nouveauUid(r);
+      expect(uid).not.toBe('ben1');
+      // Ancien compte et ancien profil supprimés ; aucun mot de passe réutilisé.
+      expect(sim.comptes.has('ben1')).toBe(false);
+      expect(sim.lire('utilisateurs/ben1')).toBeNull();
+      expect(sim.comptes.get(uid)).toMatchObject({ email: COURRIEL, emailVerified: true });
+      expect(sim.lire(`utilisateurs/${uid}`)).toMatchObject({
+        courriel: COURRIEL,
+        role: 'beneficiaire',
+        dossierId: 'd1',
+      });
+      expect(sim.lire(`utilisateurs/${uid}`)?.jetonsValidesApres).toBeUndefined();
+      expect(sim.lire('dossiers/d1')?.beneficiaireUid).toBe(uid);
+      // Le lien part même sans invitation demandée : seule la boîte de la fiche fait foi.
+      expect(sim.liensEnvoyes).toEqual([COURRIEL]);
+      const audit = sim.collection('audit').map((c) => sim.lire(c)!);
+      expect(audit.some((e) => e.action === 'suppression' && (e.cible as { id: string }).id === 'ben1')).toBe(
+        true,
+      );
+      expect(sim.collection('notifications')).toHaveLength(1);
     });
   }
 
-  it('adresse d’un compte du personnel → 409, aucune réinitialisation', async () => {
+  it('R-03 : compte existant sans profil → supprimé, compte neuf', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL });
+    sim.docs.delete('utilisateurs/ben1');
+    const r = await ouvrir({});
+    expect(r.status).toBe(201);
+    expect(await nouveauUid(r)).not.toBe('ben1');
+    expect(sim.comptes.has('ben1')).toBe(false);
+  });
+
+  it('R-03 : dossiers fermés qui référencent encore l’ancien compte → détachés', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL, dossierId: 'vieux' });
+    sim.poser('dossiers/vieux', { numero: 'D-2025-0009', statut: 'refuse', beneficiaireUid: 'ben1' });
+    expect((await ouvrir({})).status).toBe(201);
+    expect(sim.lire('dossiers/vieux')?.beneficiaireUid).toBeNull();
+  });
+
+  it('R-03 : échec de la suppression du compte → 503, rien n’est créé ni lié', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL });
+    sim.suppressionEnEchec = true;
+    const r = await ouvrir({});
+    expect(r.status).toBe(503);
+    expect(sim.lire('dossiers/d1')?.beneficiaireUid).toBeUndefined();
+    expect([...sim.comptes.keys()].filter((k) => k.startsWith('uid-auto'))).toEqual([]);
+    expect(sim.collection('notifications')).toHaveLength(0);
+    // Profil déjà supprimé : le compte restant n'ouvre plus rien ; un nouvel essai termine.
+    expect(sim.lire('utilisateurs/ben1')).toBeNull();
+    sim.suppressionEnEchec = false;
+    expect((await ouvrir({})).status).toBe(201);
+    expect(sim.comptes.has('ben1')).toBe(false);
+  });
+
+  it('adresse d’un compte du personnel → 409, compte intact', async () => {
     sim.utilisateur('adm9', { role: 'admin', courriel: COURRIEL });
     expect((await ouvrir({})).status).toBe(409);
-    expect(sim.comptes.get('adm9')?.motsDePasseModifies).toBeUndefined();
+    expect(sim.comptes.has('adm9')).toBe(true);
+    expect(sim.lire('utilisateurs/adm9')).not.toBeNull();
     expect(sim.liensEnvoyes).toEqual([]);
   });
 
-  it('compte déjà lié à un autre dossier → 409, aucune réinitialisation', async () => {
-    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL, dossierId: 'autre' });
+  it('compte sans profil portant un rôle du personnel → 409, compte intact', async () => {
+    sim.utilisateur('adm9', { role: 'intervenant', courriel: COURRIEL });
+    sim.docs.delete('utilisateurs/adm9');
     expect((await ouvrir({})).status).toBe(409);
-    expect(sim.comptes.get('ben1')?.motsDePasseModifies).toBeUndefined();
+    expect(sim.comptes.has('adm9')).toBe(true);
+  });
+
+  it('compte lié à un autre dossier ouvert → 409, compte intact', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL, dossierId: 'autre' });
+    sim.poser('dossiers/autre', { numero: 'D-2026-0002', statut: 'en_attente', beneficiaireUid: 'ben1' });
+    const r = await ouvrir({});
+    expect(r.status).toBe(409);
+    expect((await erreur(r)).message).toContain('lié à un autre dossier');
+    expect(sim.comptes.has('ben1')).toBe(true);
+    expect(sim.lire('utilisateurs/ben1')).not.toBeNull();
+  });
+
+  it('compte lié à un pré-dossier en attente → 409 « traitez-le d’abord », compte intact', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL, dossierId: 'pre1' });
+    sim.poser('dossiers/pre1', { numero: 'D-2026-PRE', statut: 'pre_dossier', beneficiaireUid: 'ben1' });
+    const r = await ouvrir({});
+    expect(r.status).toBe(409);
+    expect((await erreur(r)).message).toContain('pré-dossier en attente');
+    expect(sim.comptes.has('ben1')).toBe(true);
+  });
+
+  it('dossier déjà lié au compte de cette adresse → invitation renvoyée, compte conservé', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', courriel: COURRIEL, dossierId: 'd1' });
+    sim.poser('dossiers/d1', { ...sim.lire('dossiers/d1')!, beneficiaireUid: 'ben1' });
+    const r = await ouvrir({});
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ uid: 'ben1', existant: true, compteRemplace: false });
+    expect(sim.comptes.has('ben1')).toBe(true);
+  });
+
+  it('dossier lié à un autre compte → 409 (retirer d’abord l’accès)', async () => {
+    sim.poser('dossiers/d1', { ...sim.lire('dossiers/d1')!, beneficiaireUid: 'ben-ancien' });
+    const r = await ouvrir({});
+    expect(r.status).toBe(409);
+    expect((await erreur(r)).message).toContain('Retirez d’abord l’accès au portail');
+  });
+
+  it('rendez-vous de l’équipe sans compte → rattachés au compte neuf ; réservations en ligne non', async () => {
+    sim.poser('rendezVous/r1', {
+      dossierId: 'd1',
+      statut: 'planifie',
+      beneficiaireUid: null,
+      visiblePortail: true,
+    });
+    sim.poser('rendezVous/r2', {
+      dossierId: 'd1',
+      statut: 'annule',
+      beneficiaireUid: null,
+      reserveEnLigne: true,
+      visiblePortail: false,
+    });
+    sim.poser('rendezVous/r3', { dossierId: 'autre', statut: 'planifie', beneficiaireUid: null });
+    const r = await ouvrir({});
+    const { uid } = (await r.json()) as { uid: string };
+    expect(sim.lire('rendezVous/r1')?.beneficiaireUid).toBe(uid);
+    expect(sim.lire('rendezVous/r2')?.beneficiaireUid).toBeNull();
+    expect(sim.lire('rendezVous/r3')?.beneficiaireUid).toBeNull();
   });
 });
 

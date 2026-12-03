@@ -7,6 +7,7 @@ import {
   DownloadIcon,
   EllipsisVerticalIcon,
   IdCardIcon,
+  UserMinusIcon,
   UserPlusIcon,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -25,13 +26,14 @@ import { appelApi, enregistrerSurAppareil, ErreurApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { prechargerDossier, retirerDossierHorsLigne, useDossiersHorsLigne } from '@/lib/hors-ligne';
 
+import { bilanRetraitAccesPortail, messageErreurRetraitAcces, retirerAccesPortail } from './accesPortail';
 import { DialogueAccesPortail } from './DialogueAccesPortail';
 import type { DroitsFiche } from './droits';
 import { FicheTerrain } from './FicheTerrain';
 
 /**
- * Actions de l'en-tête de la fiche : fiche de terrain, disponibilité hors ligne, accès au portail,
- * export (droit d'accès ; l'API journalise l'export).
+ * Actions de l'en-tête de la fiche : fiche de terrain, disponibilité hors ligne, accès au portail (création,
+ * retrait), export (droit d'accès ; l'API journalise l'export).
  */
 export function ActionsDossier({ dossier, droits }: { dossier: DossierAvecId; droits: DroitsFiche }) {
   const { acteur, config } = useAuth();
@@ -44,6 +46,9 @@ export function ActionsDossier({ dossier, droits }: { dossier: DossierAvecId; dr
 
   // Accès au portail : rédacteurs de la fiche, dossier pas encore lié à un compte bénéficiaire.
   const peutPortail = droits.modifierBase && !droits.fige && dossier.beneficiaireUid === null;
+  // Retrait (R-08) : mêmes droits, dossier lié à un compte.
+  const peutRetirerPortail =
+    droits.modifierBase && !droits.fige && typeof dossier.beneficiaireUid === 'string';
   // Export : superadmin ou membre de l'équipe du dossier (contrôle refait par l'API).
   const peutExporter = !!acteur && (acteur.role === 'superadmin' || dossier.equipeIds.includes(acteur.uid));
 
@@ -70,6 +75,25 @@ export function ActionsDossier({ dossier, droits }: { dossier: DossierAvecId; dr
       }
     } catch {
       toast.error('Le dossier n’a pas pu être préparé pour le hors-ligne.');
+    } finally {
+      setOccupe(false);
+    }
+  };
+
+  const retirerPortail = async () => {
+    const ok = await confirmer({
+      titre: 'Retirer l’accès au portail ?',
+      description:
+        'Le compte du portail lié à ce dossier sera supprimé : la personne ne pourra plus se connecter. Le dossier, ses pièces et ses messages sont conservés. Pour rouvrir le portail, utilisez ensuite « Créer l’accès au portail » : un compte neuf sera créé à l’adresse courriel de la fiche.',
+      libelleConfirmer: 'Supprimer le compte',
+      destructif: true,
+    });
+    if (!ok) return;
+    setOccupe(true);
+    try {
+      toast.success(bilanRetraitAccesPortail(await retirerAccesPortail(dossier.id)));
+    } catch (e) {
+      toast.error('L’accès au portail n’a pas été retiré', { description: messageErreurRetraitAcces(e) });
     } finally {
       setOccupe(false);
     }
@@ -126,11 +150,21 @@ export function ActionsDossier({ dossier, droits }: { dossier: DossierAvecId; dr
               {disponible ? <CloudOffIcon aria-hidden /> : <CloudDownloadIcon aria-hidden />}
               {disponible ? 'Retirer du hors-ligne' : 'Rendre disponible hors ligne'}
             </DropdownMenuItem>
-            {(peutPortail || peutExporter) && <DropdownMenuSeparator />}
+            {(peutPortail || peutRetirerPortail || peutExporter) && <DropdownMenuSeparator />}
             {peutPortail && (
               <DropdownMenuItem className="min-h-11 md:min-h-8" onSelect={() => setPortail(true)}>
                 <UserPlusIcon aria-hidden />
                 Créer l’accès au portail
+              </DropdownMenuItem>
+            )}
+            {peutRetirerPortail && (
+              <DropdownMenuItem
+                className="min-h-11 md:min-h-8"
+                variant="destructive"
+                onSelect={() => void retirerPortail()}
+              >
+                <UserMinusIcon aria-hidden />
+                Retirer l’accès au portail
               </DropdownMenuItem>
             )}
             {peutExporter && (

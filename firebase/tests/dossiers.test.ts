@@ -352,6 +352,56 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
         await ok(lot3.commit());
       });
 
+      // N-09 (réserve) : pas de (re)passage à « valide » sur une pièce dont `valideJusquau` est dépassé.
+      it('pièce échue : (re)passage à « valide » refusé ; pièce du jour ou sans échéance : permis', async () => {
+        const jour = (decalageJours: number) =>
+          new Date(Date.now() + decalageJours * 86_400_000).toISOString().slice(0, 10);
+        const poserPiece = (id: string, valideJusquau: string) =>
+          sansRegles(t.env, (s) =>
+            setDoc(doc(s, `dossiers/D1/consentements/${id}`), {
+              ...piece('accueil', { creeLe: Timestamp.now(), valideJusquau }),
+              partagePartenaires: false,
+            }),
+          );
+        await poserPiece('echue', '2020-01-01');
+        await poserPiece('avantHier', jour(-2));
+        await poserPiece('duJour', jour(0));
+        await ko(maj('accueil', 'D1', valide({ pieceId: 'echue', expireLe: '2020-01-01' })));
+        await ko(maj('superadmin', 'D1', valide({ pieceId: 'avantHier', expireLe: jour(-2) })));
+        // Résumé passé à « expire » par la tâche quotidienne : pas de retour à « valide » sur la même pièce.
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'dossiers/D1'), {
+            consentement: {
+              statut: 'expire',
+              partageEquipe: true,
+              partagePartenaires: false,
+              pieceId: 'echue',
+              expireLe: '2020-01-01',
+            },
+          }),
+        );
+        await ko(maj('intervenant', 'D1', valide({ pieceId: 'echue', expireLe: '2020-01-01' })));
+        await ok(maj('accueil', 'D1', valide({ pieceId: 'duJour', expireLe: jour(0) })));
+        await ok(maj('accueil', 'D1', valide()));
+        // Date impossible (30 février) : refus.
+        await poserPiece('impossible', '2099-02-30');
+        await ko(maj('accueil', 'D1', valide({ pieceId: 'impossible', expireLe: '2099-02-30' })));
+      });
+
+      it('nouvelle pièce échue écrite dans le même lot que le résumé : refusé', async () => {
+        const d = bd(t.env, 'intervenant');
+        const lot = writeBatch(d);
+        lot.set(
+          doc(d, 'dossiers/D1/consentements/n10'),
+          piece('interv-equipe', { valideJusquau: '2021-06-30' }),
+        );
+        lot.update(doc(d, 'dossiers/D1'), {
+          ...valide({ pieceId: 'n10', partagePartenaires: true, expireLe: '2021-06-30' }),
+          ...auditMaj('interv-equipe'),
+        });
+        await ko(lot.commit());
+      });
+
       it('résumé inchangé (données antérieures sans pieceId) : pas revalidé ; autres statuts sans pièce', async () => {
         await sansRegles(t.env, (s) =>
           updateDoc(doc(s, 'dossiers/D1'), {
@@ -406,8 +456,9 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
       });
     });
 
-    // N-02 (variante sans fusion) : valider un pré-dossier lié à un compte exige le courriel du compte sur la fiche.
-    describe('validation d’un pré-dossier lié à un compte du portail (N-02)', () => {
+    // R-01 / R-02 (variante sans fusion) : un pré-dossier encore lié à un compte du portail n'est jamais validé
+    // par un client ; le web appelle d'abord POST /api/portail/acces/retrait (compte supprimé, beneficiaireUid null).
+    describe('validation d’un pré-dossier lié à un compte du portail (R-01)', () => {
       const valider = (a: CleActeur, o: Record<string, unknown> = {}) =>
         maj(a, 'P1', {
           statut: 'actif',
@@ -416,29 +467,35 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
           ouvertLe: serverTimestamp(),
           ...o,
         });
+      const retirerCompte = () =>
+        sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/P1'), { beneficiaireUid: null }));
 
-      it('courriel de la fiche différent de celui du compte : refusé ; corrigé dans la même écriture : permis', async () => {
-        await sansRegles(t.env, (s) =>
-          updateDoc(doc(s, 'dossiers/P1'), { 'coordonnees.courriel': 'autre@exemple.test' }),
-        );
+      it('compte lié : `actif` et `en_attente` refusés, même courriel concordant et même au superadmin', async () => {
+        // Le courriel de la fiche est celui du compte (amorçage) : sans effet, la règle ne regarde que le lien.
         await ko(valider('accueil'));
         await ko(valider('superadmin'));
+        await ko(valider('adminEtendu'));
         await ko(maj('superadmin', 'P1', { statut: 'en_attente' }));
-        await ok(valider('accueil', { 'coordonnees.courriel': 'benef-pre@exemple.test' }));
+        await ko(valider('accueil', { 'coordonnees.courriel': 'benef-pre@exemple.test' }));
       });
 
-      it('fiche sans courriel ou compte disparu : refusé ; refus du pré-dossier toujours permis', async () => {
-        await sansRegles(t.env, (s) =>
-          updateDoc(doc(s, 'dossiers/P1'), { 'coordonnees.courriel': deleteField() }),
-        );
-        await ko(valider('accueil'));
+      it('compte lié : le refus (`pre_dossier` → `refuse`) reste permis', async () => {
         await ok(maj('accueil', 'P1', { statut: 'refuse' }));
         await amorcer(t.env);
-        await sansRegles(t.env, (s) => deleteDoc(doc(s, 'utilisateurs/benef-pre')));
-        await ko(valider('accueil'));
+        await ok(maj('superadmin', 'P1', { statut: 'refuse' }));
       });
 
-      it('pré-dossier sans compte lié (accès retiré par l’API) : validation sans contrôle du courriel', async () => {
+      it('compte lié : la fiche reste modifiable sans changer le statut', async () => {
+        await ok(
+          maj('accueil', 'P1', {
+            'identite.nom': 'Corrigé',
+            referentId: 'interv-hors',
+            equipeIds: ['interv-hors'],
+          }),
+        );
+      });
+
+      it('compte retiré par l’API (beneficiaireUid null) : validation permise, sans contrôle du courriel', async () => {
         await sansRegles(t.env, (s) =>
           updateDoc(doc(s, 'dossiers/P1'), {
             beneficiaireUid: null,
@@ -446,10 +503,46 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
           }),
         );
         await ok(valider('accueil'));
+        await amorcer(t.env);
+        await retirerCompte();
+        await ok(maj('superadmin', 'P1', { statut: 'en_attente' }));
+      });
+
+      it('le client ne retire pas lui-même le compte (beneficiaireUid immuable)', async () => {
+        await ko(valider('superadmin', { beneficiaireUid: null }));
+        await ko(maj('accueil', 'P1', { beneficiaireUid: null }));
       });
     });
 
-    it('accueil : validation d’un pré-dossier (pre_dossier → actif | refuse) avec référent', async () => {
+    // R-08 : un pré-dossier ne sort que vers `actif`, `en_attente` (sans compte lié) ou `refuse`.
+    describe('sorties d’un pré-dossier (R-08)', () => {
+      const cloture = (par: string) => ({
+        statut: 'clos',
+        cloture: { motif: 'autre', bilan: 'Bilan', par, date: serverTimestamp() },
+      });
+
+      it('pre_dossier → clos refusé à tout pilote, avec ou sans compte lié', async () => {
+        await ko(maj('superadmin', 'P1', cloture('superadmin')));
+        await ko(maj('adminEtendu', 'P1', cloture('admin-etendu')));
+        await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/P1'), { beneficiaireUid: null }));
+        await ko(maj('superadmin', 'P1', cloture('superadmin')));
+      });
+
+      it('pre_dossier → archive ou pre_dossier → clos sans clôture : refusés', async () => {
+        await ko(maj('superadmin', 'P1', { statut: 'archive', archiveLe: serverTimestamp() }));
+        await ko(maj('superadmin', 'P1', { statut: 'archive' }));
+        await ko(maj('superadmin', 'P1', { statut: 'clos' }));
+      });
+
+      it('actif → clos et en_attente → clos : toujours permis', async () => {
+        await ok(maj('superadmin', 'D1', cloture('superadmin')));
+        await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/D2'), { statut: 'en_attente' }));
+        await ok(maj('superadmin', 'D2', cloture('superadmin')));
+      });
+    });
+
+    it('accueil : validation d’un pré-dossier sans compte lié (pre_dossier → actif | refuse) avec référent', async () => {
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/P1'), { beneficiaireUid: null }));
       await ok(
         maj('accueil', 'P1', {
           statut: 'actif',
@@ -463,6 +556,7 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
     });
 
     it('accueil : aucune autre transition de statut', async () => {
+      await ko(maj('accueil', 'P1', { statut: 'en_attente' }));
       await ko(maj('accueil', 'P1', { statut: 'clos' }));
       await ko(maj('accueil', 'D1', { statut: 'refuse' }));
       await ko(maj('accueil', 'D1', { ouvertLe: serverTimestamp() }));

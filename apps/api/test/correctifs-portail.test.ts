@@ -122,8 +122,8 @@ describe('S-27 / Q-29 : pré-demande', () => {
   });
 });
 
-describe('S-01 a : liaison d’un compte existant', () => {
-  it('refusée si l’adresse du compte n’est pas vérifiée', async () => {
+describe('S-01 a, R-07 : compte existant à l’adresse de la fiche', () => {
+  it('jamais lié, même non vérifié : supprimé et remplacé par un compte neuf', async () => {
     sim.utilisateur('int1', { role: 'intervenant' });
     sim.utilisateur('ben9', { role: 'beneficiaire' }, { emailVerified: false });
     sim.poser('dossiers/d1', {
@@ -141,9 +141,12 @@ describe('S-01 a : liaison d’un compte existant', () => {
       }),
       env,
     );
-    expect(r.status).toBe(409);
-    expect(sim.lire('dossiers/d1')?.beneficiaireUid).toBeUndefined();
-    expect(sim.lire('utilisateurs/ben9')?.dossierId).toBeUndefined();
+    expect(r.status).toBe(201);
+    const { uid } = (await r.json()) as { uid: string };
+    expect(uid).not.toBe('ben9');
+    expect(sim.lire('dossiers/d1')?.beneficiaireUid).toBe(uid);
+    expect(sim.lire('utilisateurs/ben9')).toBeNull();
+    expect(sim.comptes.has('ben9')).toBe(false);
   });
 });
 

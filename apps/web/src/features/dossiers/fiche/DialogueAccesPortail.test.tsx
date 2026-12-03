@@ -1,5 +1,5 @@
 /**
- * N-15 : l'adresse envoyée est celle de la fiche (non modifiable) ; un refus 422 est expliqué.
+ * N-15, R-03 : l'adresse envoyée est celle de la fiche (non modifiable) ; un refus 422 est expliqué.
  */
 import type { DossierAvecId } from '@diane/shared';
 import { fireEvent, render, screen } from '@testing-library/react';
@@ -15,7 +15,11 @@ vi.mock('@/lib/api', () => {
       super(message ?? code);
     }
   }
-  return { appelApi: (...a: unknown[]) => appel(...a), ErreurApi };
+  return {
+    appelApi: (...a: unknown[]) => appel(...a),
+    ErreurApi,
+    messageErreurApi: (code: string) => code,
+  };
 });
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -41,7 +45,7 @@ beforeEach(() => {
 
 describe('DialogueAccesPortail', () => {
   it('adresse de la fiche en lecture seule, envoyée telle quelle', async () => {
-    appel.mockResolvedValue({ uid: 'u1', existant: true, courrielEnvoye: true });
+    appel.mockResolvedValue({ uid: 'u1', existant: false, compteRemplace: true, courrielEnvoye: true });
     render(
       <DialogueAccesPortail
         dossier={dossier('actif', 'alex@exemple.test')}
@@ -52,9 +56,12 @@ describe('DialogueAccesPortail', () => {
     const champ = screen.getByLabelText(/Courriel de la personne/);
     expect(champ).toHaveAttribute('readonly');
     expect(champ).toHaveValue('alex@exemple.test');
-    expect(screen.getByText(/son mot de passe sera remplacé/)).toBeInTheDocument();
+    expect(screen.getByText(/est supprimé et remplacé par un compte neuf/)).toBeInTheDocument();
+    expect(screen.queryByText(/mot de passe sera remplacé|sessions/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Créer l’accès' }));
-    expect(await screen.findByText(/sessions ouvertes ont été fermées/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/supprimé et remplacé par un compte neuf, lié au dossier/),
+    ).toBeInTheDocument();
     expect(appel).toHaveBeenCalledWith(
       'POST',
       '/portail/acces',
@@ -78,6 +85,21 @@ describe('DialogueAccesPortail', () => {
       'role',
       'alert',
     );
+  });
+
+  it('409 : raison donnée par le serveur', async () => {
+    appel.mockRejectedValue(
+      new ErreurApi('conflit', 'Un pré-dossier en attente est lié au compte existant à cette adresse.'),
+    );
+    render(
+      <DialogueAccesPortail
+        dossier={dossier('actif', 'alex@exemple.test')}
+        ouvert
+        surChangementOuvert={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Créer l’accès' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/pré-dossier en attente/);
   });
 
   it('fiche sans adresse ou dossier fermé : aucun envoi possible', () => {

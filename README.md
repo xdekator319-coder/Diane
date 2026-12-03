@@ -43,9 +43,9 @@ hors du Canada (détail dans [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md)).
 ## État du projet
 
 - **Vérifié** : lint, types et formatage sans erreur ; plus de 1000 tests unitaires (partagé, API, web) et environ
-  360 tests des règles Firestore sur émulateur, en CI ; application déployée ; parcours principaux essayés dans un
+  370 tests des règles Firestore sur émulateur, en CI ; application déployée ; parcours principaux essayés dans un
   navigateur sur émulateurs ([`docs/audits/RECETTE.md`](docs/audits/RECETTE.md)) ; deux audits indépendants (qualité,
-  sécurité) et un contre-audit de sécurité des correctifs ; aller-retour sauvegarde → restauration vérifié sur émulateur.
+  sécurité), un contre-audit de sécurité des correctifs et une relecture indépendante de ce contre-audit ; aller-retour sauvegarde → restauration vérifié sur émulateur.
 - **Pas encore prêt pour des données réelles** sans travail préalable : les audits concluaient « prêt pour une
   démonstration, pas encore pour l'exploitation ». La plupart des constats sont corrigés, certains en partie ; le
   détail est tenu dans [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md). Le contre-audit de sécurité
