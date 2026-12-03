@@ -51,3 +51,7 @@ app.onError(gererErreur);
 /** Expressions cron (voir `triggers.crons` dans wrangler.jsonc). */
 export const CRON_HORAIRE = '0 * * * *';
 export const CRON_QUOTIDIEN = '0 9 * * *';
+/** Statistiques : déclencheur dédié (≈ 35 sous-requêtes, Q-24). */
+export const CRON_STATISTIQUES = '30 9 * * *';
+/** Conservation et purges (Q-14). */
+export const CRON_ENTRETIEN = '0 10 * * *';

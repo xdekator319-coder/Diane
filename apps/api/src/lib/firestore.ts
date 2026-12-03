@@ -402,6 +402,15 @@ export class Firestore {
     return `${this.racine}/${chemin.replace(/^\/+/, '')}`;
   }
 
+  /**
+   * Nom complet à placer dans une URL (S-18) : chaque segment est encodé, un identifiant ne peut donc ni
+   * sortir de son chemin (`..`, `/`) ni injecter de paramètres (`?`, `#`).
+   */
+  nomUrl(chemin: string): string {
+    const segments = chemin.replace(/^\/+/, '').split('/');
+    return `${this.racine}/${segments.map((x) => encodeURIComponent(x)).join('/')}`;
+  }
+
   /** Chemin relatif d'un nom complet. */
   chemin(nom: string): string {
     const p = `${this.racine}/`;
@@ -469,7 +478,7 @@ export class Firestore {
       return (lot.get(chemin) ?? null) as DocFs<T> | null;
     }
     try {
-      const d = await this.appeler<DocumentRest>('GET', this.nom(chemin));
+      const d = await this.appeler<DocumentRest>('GET', this.nomUrl(chemin));
       return this.versDoc<T>(d);
     } catch (e) {
       if (e instanceof ErreurFirestore && e.statutHttp === 404) return null;
@@ -522,8 +531,7 @@ export class Firestore {
     return { fieldFilter: { field, op: OPERATEURS[op], value: v } };
   }
 
-  /** Requête structurée (runQuery). `parent` : chemin d'un document parent (défaut : racine). */
-  async requete(q: Requete, o: { parent?: string; transaction?: string } = {}): Promise<DocFs[]> {
+  private requeteStructuree(q: Requete): Record<string, unknown> {
     const filtres = q.filtres ?? [];
     const structuredQuery: Record<string, unknown> = {
       from: [{ collectionId: q.collection, ...(q.tousDescendants ? { allDescendants: true } : {}) }],
@@ -548,13 +556,45 @@ export class Firestore {
       };
     }
     if (q.limite !== undefined) structuredQuery.limit = q.limite;
-    if (q.apres) structuredQuery.startAt = { values: q.apres.map((v) => encoderValeur(v)), before: false };
-    const parent = o.parent ? this.nom(o.parent) : this.racine;
+    if (q.apres) {
+      // Curseur sur `__name__` : valeur de référence (nom complet), pas une chaîne.
+      const valeurs = q.apres.map((v, i) =>
+        q.tri?.[i]?.champ === '__name__' ? { referenceValue: this.nom(String(v)) } : encoderValeur(v),
+      );
+      structuredQuery.startAt = { values: valeurs, before: false };
+    }
+    return structuredQuery;
+  }
+
+  /** Requête structurée (runQuery). `parent` : chemin d'un document parent (défaut : racine). */
+  async requete(q: Requete, o: { parent?: string; transaction?: string } = {}): Promise<DocFs[]> {
+    const structuredQuery = this.requeteStructuree(q);
+    const parent = o.parent ? this.nomUrl(o.parent) : this.racine;
     const r = await this.appeler<{ document?: DocumentRest }[]>('POST', `${parent}:runQuery`, {
       structuredQuery,
       ...(o.transaction ? { transaction: o.transaction } : {}),
     });
     return r.filter((e) => e.document).map((e) => this.versDoc<Record<string, unknown>>(e.document!));
+  }
+
+  /**
+   * Nombre de documents correspondant à la requête (runAggregationQuery `count`, Q-01) : une seule
+   * sous-requête, facturée 1 lecture par tranche de 1 000 entrées d'index, sans rapatrier les documents.
+   * `limite` borne le décompte (`upTo`).
+   */
+  async compter(q: Omit<Requete, 'champs' | 'apres'>, o: { parent?: string } = {}): Promise<number> {
+    const { limit, ...structuredQuery } = this.requeteStructuree(q) as { limit?: number };
+    const parent = o.parent ? this.nomUrl(o.parent) : this.racine;
+    const r = await this.appeler<
+      { result?: { aggregateFields?: Record<string, { integerValue?: string }> } }[]
+    >('POST', `${parent}:runAggregationQuery`, {
+      structuredAggregationQuery: {
+        structuredQuery,
+        aggregations: [{ alias: 'n', count: limit !== undefined ? { upTo: limit } : {} }],
+      },
+    });
+    const v = r.find((e) => e.result)?.result?.aggregateFields?.n?.integerValue;
+    return v === undefined ? 0 : Number(v);
   }
 
   /** Convertit une écriture en écriture REST. */

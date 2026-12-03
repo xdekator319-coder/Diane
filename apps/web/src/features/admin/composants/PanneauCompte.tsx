@@ -198,16 +198,18 @@ function ContenuCompte({
 
   const renvoyerLien = async () => {
     const ok = await confirmer({
-      titre: 'Renvoyer le lien de définition du mot de passe ?',
-      description: `Un lien sera envoyé à ${compte.courriel}. Le mot de passe actuel reste valable tant qu’un nouveau n’est pas défini.`,
-      libelleConfirmer: 'Envoyer le lien',
+      titre: 'Envoyer le courriel de définition du mot de passe ?',
+      description: `Un courriel sera envoyé à ${compte.courriel}. Le lien n’est jamais affiché ici. Le mot de passe actuel reste valable tant qu’un nouveau n’est pas défini.`,
+      libelleConfirmer: 'Envoyer le courriel',
     });
     if (!ok) return;
     setEnCours('lien');
     try {
       const r = await genererLienMotDePasse(compte.id);
-      if (r.courrielEnvoye) toast.success('Lien envoyé par courriel.');
-      else surLien(r.lien);
+      if (r.courrielEnvoye) toast.success(`Un courriel a été envoyé à ${r.courriel ?? compte.courriel}.`);
+      // Développement (émulateur) uniquement : l'API ne renvoie jamais le lien en production.
+      if (r.lien) surLien(r.lien);
+      else if (!r.courrielEnvoye) toast.error('Le courriel n’a pas pu être envoyé. Réessayez plus tard.');
     } catch (e) {
       toast.error(messageErreur(e, 'Le lien n’a pas pu être généré.'));
     } finally {

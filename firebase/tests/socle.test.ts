@@ -2,7 +2,17 @@
  * Socle : conditions d'accès communes (2FA, compte actif, claim concordant), collections d'administration
  * (`utilisateurs`, `equipe`, `config`, `statistiques`) et collections réservées à l'API.
  */
-import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from 'firebase/firestore';
 import { describe, it } from 'vitest';
 
 import {
@@ -81,6 +91,52 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
       await sansRegles(t.env, (db) => deleteDoc(doc(db, 'config/securite')));
       await ko(getDoc(doc(bd(t.env, 'sans2fa'), 'dossiers/D1')));
       await ok(getDoc(doc(bd(t.env, 'accueil'), 'dossiers/D1')));
+    });
+
+    // Q-25 : installation non amorcée — config/securite absent ⇒ DEFAUT_CONFIG_SECURITE (partage d'équipe
+    // actif) ; config/portail absent ⇒ modules du portail inactifs. Jamais d'erreur d'évaluation.
+    it('config/securite absent : valeurs par défaut (partageEquipeBase = true)', async () => {
+      await sansRegles(t.env, (db) => deleteDoc(doc(db, 'config/securite')));
+      await ok(getDoc(doc(bd(t.env, 'intervenantHors'), 'dossiers/D1')));
+      await ok(getDocs(collection(bd(t.env, 'intervenantHors'), 'dossiers')));
+    });
+
+    it('config/portail absent : portail sans module, le bénéficiaire lit toujours son dossier', async () => {
+      await sansRegles(t.env, (db) => deleteDoc(doc(db, 'config/portail')));
+      const db = bd(t.env, 'beneficiaire');
+      await ok(getDoc(doc(db, 'dossiers/D1')));
+      await ko(getDocs(collection(db, 'dossiers/D1/messages')));
+      await ko(
+        setDoc(doc(db, 'dossiers/D1/messages/m9'), {
+          auteurId: 'benef',
+          auteurRole: 'beneficiaire',
+          auteurNom: 'Test benef',
+          contenu: 'Bonjour',
+          creeLe: serverTimestamp(),
+          luPar: ['benef'],
+        }),
+      );
+    });
+
+    // S-10 : sessions révoquées par l'API (utilisateurs/{uid}.jetonsValidesApres).
+    it('jeton authentifié avant jetonsValidesApres : refusé ; après : accepté', async () => {
+      const maintenant = Math.floor(Date.now() / 1000);
+      const jeton = (authTime: number) => {
+        const charge: Record<string, unknown> = {
+          role: 'intervenant',
+          auth_time: authTime,
+          firebase: { sign_in_provider: 'password', sign_in_second_factor: 'totp', identities: {} },
+        };
+        return t.env.authenticatedContext('interv-equipe', charge).firestore();
+      };
+      await ok(getDoc(doc(jeton(maintenant - 600), 'dossiers/D1')));
+      await sansRegles(t.env, (db) =>
+        updateDoc(doc(db, 'utilisateurs/interv-equipe'), {
+          jetonsValidesApres: Timestamp.fromMillis(Date.now() - 60_000),
+        }),
+      );
+      await ko(getDoc(doc(jeton(maintenant - 600), 'dossiers/D1')));
+      await ok(getDoc(doc(jeton(maintenant), 'dossiers/D1')));
     });
 
     it('la désactivation prend effet immédiatement (document lu à chaque requête)', async () => {
@@ -241,7 +297,7 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
   });
 
   describe('collections réservées à l’API et collections inconnues', () => {
-    it.each(['courriels/c1', 'limites/l1', 'mfaAide/x', 'inconnue/x'])(
+    it.each(['courriels/c1', 'limites/l1', 'systeme/s1', 'mfaAide/x', 'inconnue/x'])(
       '%s : aucun accès client',
       async (chemin) => {
         await ko(getDoc(doc(bd(t.env, 'superadmin'), chemin)));

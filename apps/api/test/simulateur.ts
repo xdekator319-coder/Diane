@@ -11,6 +11,7 @@ import { vi } from 'vitest';
 
 import type { Env } from '../src/env';
 import { viderCacheGoogle } from '../src/lib/google';
+import { viderLimitesMemoire } from '../src/lib/limites';
 import { decoderValeur, encoderValeur, HorodatageFs, type ValeurFs } from '../src/lib/firestore';
 
 export const PROJET = 'demo-diane';
@@ -58,6 +59,10 @@ export interface OptionsJeton {
   emetteur?: string;
   expireDans?: number;
   cleEtrangere?: boolean;
+  /** Claim `email_verified`. */
+  courrielVerifie?: boolean;
+  /** Décalage (s) de `auth_time` par rapport à maintenant (défaut −60). */
+  authTimeDecalage?: number;
 }
 
 /** Jeton d'identité Firebase signé par la clé de test (publiée dans le faux JWKS). */
@@ -67,7 +72,8 @@ export async function jetonId(o: OptionsJeton): Promise<string> {
   return new SignJWT({
     ...(o.role === null ? {} : { role: o.role ?? 'beneficiaire' }),
     email: o.courriel ?? `${o.uid}@exemple.test`,
-    auth_time: maintenant - 60,
+    auth_time: maintenant + (o.authTimeDecalage ?? -60),
+    ...(o.courrielVerifie !== undefined ? { email_verified: o.courrielVerifie } : {}),
     firebase: {
       sign_in_provider: 'password',
       ...(o.totp ? { sign_in_second_factor: 'totp' } : {}),
@@ -276,11 +282,18 @@ export class Simulateur {
   /** Pages statiques servies par ASSETS (chemin → [type, contenu]). */
   readonly pages = new Map<string, [string, string]>();
   private nTx = 0;
+  /** Clés `Idempotency-Key` déjà reçues par le faux Resend. */
+  readonly clesIdempotence = new Set<string>();
+  /** Le faux Resend répond en erreur (tests de reprise). */
+  courrielEnEchec = false;
+  /** Nombre de runAggregationQuery reçues (Q-01). */
+  agregations = 0;
   private nUid = 0;
 
   /** Installe le faux `fetch` global. */
   installer(): this {
     viderCacheGoogle();
+    viderLimitesMemoire();
     vi.stubGlobal('fetch', (entree: RequestInfo | URL, init?: RequestInit) =>
       this.traiter(new Request(entree, init)),
     );
@@ -376,7 +389,12 @@ export class Simulateur {
     }
     if (url === URL_JWKS) return Response.json({ keys: [(await cles()).jwkPublique] });
     if (url === 'https://api.resend.com/emails') {
-      this.courriels.push(corps as Record<string, unknown>);
+      // Idempotence Resend simulée : même clé ⇒ envoi non répété.
+      if (this.courrielEnEchec) return Response.json({ name: 'application_error' }, { status: 500 });
+      const cle = req.headers.get('idempotency-key');
+      if (cle && this.clesIdempotence.has(cle)) return Response.json({ id: 'courriel-deja-envoye' });
+      if (cle) this.clesIdempotence.add(cle);
+      this.courriels.push({ ...(corps as Record<string, unknown>), ...(cle ? { cleIdempotence: cle } : {}) });
       return Response.json({ id: `courriel-${this.courriels.length}` });
     }
     if (url.startsWith(URL_IDENTITE)) {
@@ -489,6 +507,24 @@ export class Simulateur {
         }
         case 'runQuery':
           return Response.json(this.executerRequete(ressource, corps));
+        case 'runAggregationQuery': {
+          this.agregations++;
+          const a = corps.structuredAggregationQuery as {
+            structuredQuery: Record<string, unknown>;
+            aggregations: { alias: string; count?: { upTo?: number } }[];
+          };
+          const docs = (
+            this.executerRequete(ressource, { structuredQuery: a.structuredQuery }) as {
+              document?: unknown;
+            }[]
+          ).filter((e) => e.document);
+          const aggregateFields: Record<string, { integerValue: string }> = {};
+          for (const ag of a.aggregations) {
+            const n = ag.count?.upTo !== undefined ? Math.min(docs.length, ag.count.upTo) : docs.length;
+            aggregateFields[ag.alias] = { integerValue: String(n) };
+          }
+          return Response.json([{ result: { aggregateFields }, readTime: new Date().toISOString() }]);
+        }
         case 'commit':
           return Response.json(this.commit(corps));
         case 'batchWrite':
@@ -592,6 +628,7 @@ export class Simulateur {
       orderBy?: { field: { fieldPath: string }; direction?: string }[];
       select?: { fields: { fieldPath: string }[] };
       limit?: number;
+      startAt?: { values: ValeurFs[]; before?: boolean };
     };
     const parent = this.relatif(parentNom);
     const prefixe = parent === RACINE ? '' : `${parent}/`;
@@ -607,15 +644,30 @@ export class Simulateur {
       return ok && (!q.where || this.evaluerFiltre(q.where, rel, d.fields));
     });
     const tris = q.orderBy ?? [];
+    const valeurTri = (rel: string, d: DocStocke, fieldPath: string): unknown =>
+      fieldPath === '__name__'
+        ? `${RACINE}/${rel}`
+        : decoderValeur(valeurChamp(d.fields, segmentsChamp(fieldPath)));
     res.sort(([ra, a], [rb, b]) => {
       for (const t of tris) {
-        const va = decoderValeur(valeurChamp(a.fields, segmentsChamp(t.field.fieldPath)));
-        const vb = decoderValeur(valeurChamp(b.fields, segmentsChamp(t.field.fieldPath)));
-        const c = comparer(va, vb) ?? 0;
+        const c = comparer(valeurTri(ra, a, t.field.fieldPath), valeurTri(rb, b, t.field.fieldPath)) ?? 0;
         if (c !== 0) return t.direction === 'DESCENDING' ? -c : c;
       }
       return ra < rb ? -1 : ra > rb ? 1 : 0;
     });
+    if (q.startAt) {
+      const curseur = q.startAt.values.map((v) =>
+        'referenceValue' in v ? (v as { referenceValue: string }).referenceValue : decoderValeur(v),
+      );
+      res = res.filter(([rel, d]) => {
+        for (let i = 0; i < curseur.length; i++) {
+          const t = tris[i]!;
+          const c = comparer(valeurTri(rel, d, t.field.fieldPath), curseur[i]) ?? 0;
+          if (c !== 0) return t.direction === 'DESCENDING' ? c < 0 : c > 0;
+        }
+        return q.startAt!.before === true;
+      });
+    }
     if (q.limit !== undefined) res = res.slice(0, q.limit);
     const lu = new Date().toISOString();
     if (res.length === 0) return [{ readTime: lu }];

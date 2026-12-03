@@ -60,21 +60,34 @@ export function DetailPreDossier({
     const ok = await confirmer({
       titre: `Fusionner avec le dossier ${cible.numero} ?`,
       description:
-        'Le compte de la personne, ses pièces, son consentement et ses besoins exprimés sont rattachés au dossier existant ; la pré-demande est close. Cette opération est irréversible.',
+        'Les pièces, le foyer et les besoins exprimés sont rattachés au dossier existant ; la pré-demande est close. Cette opération est irréversible.',
       libelleConfirmer: 'Fusionner',
       destructif: true,
     });
     if (!ok) return;
+    // S-01 : sans vérification en personne, le compte du portail n'est rattaché que si son adresse vérifiée
+    // est celle du dossier cible (contrôle fait par l'API).
+    const identiteVerifieeEnPersonne = await confirmer({
+      titre: 'Identité vérifiée en personne ?',
+      description:
+        'Confirmez seulement si vous avez vérifié l’identité de la personne en personne (pièce d’identité). Sinon, son compte du portail ne sera rattaché que si son adresse courriel vérifiée est celle du dossier.',
+      libelleConfirmer: 'Oui, vérifiée en personne',
+      libelleAnnuler: 'Non',
+    });
     setFusion({ numero: cible.numero, pieces: 0 });
     try {
-      const pieces = await fusionnerPreDossier(dossier.id, cible.id, (n) =>
-        setFusion({ numero: cible.numero, pieces: n }),
+      const { pieces, compteRattache } = await fusionnerPreDossier(
+        dossier.id,
+        cible.id,
+        (n) => setFusion({ numero: cible.numero, pieces: n }),
+        identiteVerifieeEnPersonne,
       );
+      const details = [
+        pieces > 0 ? `${pieces} pièce${pieces > 1 ? 's' : ''} déplacée${pieces > 1 ? 's' : ''}.` : '',
+        compteRattache ? '' : 'Le compte du portail n’a pas été rattaché au dossier (identité non vérifiée).',
+      ].filter(Boolean);
       toast.success(`Pré-dossier fusionné avec le dossier ${cible.numero}.`, {
-        description:
-          pieces > 0
-            ? `${pieces} pièce${pieces > 1 ? 's' : ''} déplacée${pieces > 1 ? 's' : ''}.`
-            : undefined,
+        description: details.length > 0 ? details.join(' ') : undefined,
       });
       onTermine();
     } catch (e) {
@@ -204,7 +217,7 @@ export function DetailPreDossier({
           setRecherche(false);
           if (!estCibleFusionValide(cible, dossier.id)) {
             toast.error('Ce dossier ne peut pas recevoir de fusion.', {
-              description: 'Choisissez un dossier validé (ni pré-dossier, ni refusé).',
+              description: 'Choisissez un dossier en cours (ni pré-dossier, ni refusé, ni clos, ni archivé).',
             });
             return;
           }

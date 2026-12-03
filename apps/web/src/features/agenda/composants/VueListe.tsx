@@ -49,9 +49,9 @@ export function VueListe({ rendezVous, fuseau, aujourdhui, onOuvrir, titreNiveau
                   onClick={() => onOuvrir(r)}
                   aria-label={descriptionAccessible(r, fuseau)}
                   className={cn(
-                    'bg-card hover:bg-muted focus-visible:ring-ring/50 flex min-h-11 w-full flex-col gap-1 rounded-lg border border-l-4 p-3 text-left outline-none focus-visible:ring-3 sm:flex-row sm:items-center sm:gap-4',
+                    'bg-card hover:bg-muted focus-visible:ring-ring flex min-h-11 w-full flex-col gap-1 rounded-lg border border-l-4 p-3 text-left outline-none focus-visible:ring-3 sm:flex-row sm:items-center sm:gap-4',
                     COULEUR_CATEGORIE[r.categorie],
-                    r.statut === 'annule' && 'opacity-70',
+                    r.statut === 'annule' && 'line-through opacity-80',
                   )}
                 >
                   <span className="shrink-0 font-medium tabular-nums sm:w-40">

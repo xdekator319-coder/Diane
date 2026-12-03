@@ -1,5 +1,7 @@
+'use client';
+
 import Link from 'next/link';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useEffect, type ReactNode } from 'react';
 
 import {
   Breadcrumb,
@@ -26,13 +28,31 @@ export interface EnTetePageProps {
   /** Contenu sous le titre (badges, méta-informations). */
   children?: ReactNode;
   className?: string;
+  /**
+   * Titre de l'onglet du navigateur pour les pages à paramètres (WCAG 2.4.2), ex. « Dossier D-261203-AB12 ».
+   * Jamais de nom en clair (historique, onglets partagés). Les autres routes ont un titre statique (`metadata`).
+   */
+  titreDocument?: string;
 }
 
 /**
  * En-tête de page : fil d'Ariane, titre `h1` (un seul par page), description et actions.
  * Le `h1` porte `id="titre-page"` : la coquille y déplace le focus après une navigation.
  */
-export function EnTetePage({ titre, description, actions, filAriane, children, className }: EnTetePageProps) {
+export function EnTetePage({
+  titre,
+  description,
+  actions,
+  filAriane,
+  children,
+  className,
+  titreDocument,
+}: EnTetePageProps) {
+  useEffect(() => {
+    // Pas de restauration au démontage : la route suivante pose son propre titre (`metadata`).
+    if (titreDocument) document.title = `${titreDocument} · Diane`;
+  }, [titreDocument]);
+
   return (
     <header className={cn('flex flex-col gap-3 pb-4 md:pb-6', className)}>
       {filAriane && filAriane.length > 0 && (

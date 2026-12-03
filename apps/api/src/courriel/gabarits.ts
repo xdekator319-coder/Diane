@@ -63,27 +63,28 @@ function enveloppeHtml(organisme: string, paragraphes: string[]): string {
 }
 
 /** Rappel de rendez-vous destiné à la personne accompagnée. */
+/**
+ * Rappel de rendez-vous (S-15) : ni lieu (une adresse peut être le domicile), ni motif, ni intervenant·e —
+ * seulement l'organisme et la date. Les détails restent dans le portail.
+ */
 export function gabaritRappelRendezVous(o: {
   a: string;
   organisme: string;
   debut: Date;
   fuseau: string;
-  lieu: string | null;
 }): MessageCourriel {
   const quand = formaterDateHeure(o.debut, o.fuseau);
   const sujet = `Rappel : rendez-vous le ${quand}`;
   const lignes = [
     'Bonjour,',
-    `Nous vous rappelons votre rendez-vous avec ${o.organisme} le ${quand}${o.lieu ? ` (lieu : ${o.lieu})` : ''}.`,
+    `Nous vous rappelons votre rendez-vous avec ${o.organisme} le ${quand}.`,
     'Si vous ne pouvez pas venir, merci de nous prévenir dès que possible.',
     'Bonne journée.',
   ];
   const texte = `${lignes.join('\n\n')}\n\n— ${o.organisme} (message automatique, merci de ne pas y répondre)`;
   const html = enveloppeHtml(o.organisme, [
     'Bonjour,',
-    `Nous vous rappelons votre rendez-vous avec <strong>${echapperHtml(o.organisme)}</strong> le <strong>${echapperHtml(quand)}</strong>${
-      o.lieu ? ` (lieu : ${echapperHtml(o.lieu)})` : ''
-    }.`,
+    `Nous vous rappelons votre rendez-vous avec <strong>${echapperHtml(o.organisme)}</strong> le <strong>${echapperHtml(quand)}</strong>.`,
     'Si vous ne pouvez pas venir, merci de nous prévenir dès que possible.',
     'Bonne journée.',
   ]);

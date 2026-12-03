@@ -62,8 +62,23 @@ describe('scoreDoublon', () => {
     expect(r.motifs).toHaveLength(3);
   });
 
-  it('mêmes noms sans date de naissance : signal faible', () => {
-    const r = scoreDoublon({ nom: 'Roy', prenom: 'Luc' }, { nom: 'Roy', prenom: 'Luc' });
+  it('mêmes noms, une date de naissance absente : doublon signalé (Q-28)', () => {
+    const r = scoreDoublon(
+      { nom: 'Dupont', prenom: 'Jean' },
+      { ...{ nom: 'Dupont', prenom: 'Jean' }, dateNaissance: '1980-01-01' },
+    );
+    expect(r.motifs).toEqual([MOTIFS_DOUBLON.memesNomsDateInconnue]);
+    expect(estDoublonPotentiel(r)).toBe(true);
+    expect(
+      estDoublonPotentiel(scoreDoublon({ nom: 'Roy', prenom: 'Luc' }, { nom: 'Roy', prenom: 'Luc' })),
+    ).toBe(true);
+  });
+
+  it('mêmes noms, dates de naissance différentes : signal faible', () => {
+    const r = scoreDoublon(
+      { nom: 'Roy', prenom: 'Luc', dateNaissance: '1980-01-01' },
+      { nom: 'Roy', prenom: 'Luc', dateNaissance: '1991-05-12' },
+    );
     expect(r.motifs).toEqual([MOTIFS_DOUBLON.memesNoms]);
     expect(estDoublonPotentiel(r)).toBe(false);
   });

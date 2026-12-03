@@ -7,28 +7,45 @@
  * ⚠ Seul l'export par défaut est autorisé ici (workerd interprète toute exportation nommée comme un
  * point d'entrée) : l'application et les constantes vivent dans `app.ts`.
  */
-import { app, CRON_HORAIRE, CRON_QUOTIDIEN } from './app';
+import { app, CRON_ENTRETIEN, CRON_HORAIRE, CRON_QUOTIDIEN, CRON_STATISTIQUES } from './app';
 import type { Env } from './env';
-import { servirPage } from './lib/securite';
+import { refusDevNonLocal, servirPage } from './lib/securite';
 import { tacheHoraire } from './planifie/horaire';
-import { tacheQuotidienne } from './planifie/quotidien';
+import { tacheEntretien, tacheQuotidienne, tacheStatistiques } from './planifie/quotidien';
 
 export default {
   fetch(requete: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    const refus = refusDevNonLocal(requete, env);
+    if (refus) return refus;
     const chemin = new URL(requete.url).pathname;
     if (chemin === '/api' || chemin.startsWith('/api/')) return app.fetch(requete, env, ctx);
     return servirPage(requete, env);
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const journal = (tache: string, bilan: unknown): void =>
-      console.log(JSON.stringify({ niveau: 'info', tache, bilan }));
+    // Q-22 : une erreur non rattrapée par les étapes (configuration illisible…) est journalisée.
+    const executer = (tache: string, p: Promise<unknown>): void =>
+      ctx.waitUntil(
+        p.then(
+          (bilan) => console.log(JSON.stringify({ niveau: 'info', tache, bilan })),
+          (e: unknown) =>
+            console.error(
+              JSON.stringify({ niveau: 'erreur', tache, erreur: String((e as Error)?.message ?? e) }),
+            ),
+        ),
+      );
     switch (controller.cron) {
       case CRON_HORAIRE:
-        ctx.waitUntil(tacheHoraire(env).then((b) => journal('horaire', b)));
+        executer('horaire', tacheHoraire(env));
         break;
       case CRON_QUOTIDIEN:
-        ctx.waitUntil(tacheQuotidienne(env).then((b) => journal('quotidienne', b)));
+        executer('quotidienne', tacheQuotidienne(env));
+        break;
+      case CRON_STATISTIQUES:
+        executer('statistiques', tacheStatistiques(env));
+        break;
+      case CRON_ENTRETIEN:
+        executer('entretien', tacheEntretien(env));
         break;
       default:
         break;

@@ -27,7 +27,8 @@ export interface FournisseurCourriel {
   readonly nom: string;
   /** Vrai si l'envoi est possible (configuration présente). */
   readonly actif: boolean;
-  envoyer(m: MessageCourriel): Promise<ResultatEnvoi>;
+  /** `cleIdempotence` : un même envoi rejoué (tâche reprise) n'est délivré qu'une fois (Q-15). */
+  envoyer(m: MessageCourriel, o?: { cleIdempotence?: string }): Promise<ResultatEnvoi>;
 }
 
 /** Aucun fournisseur configuré : rien n'est envoyé. */
@@ -51,11 +52,16 @@ export class FournisseurResend implements FournisseurCourriel {
     this.expediteur = expediteur;
   }
 
-  async envoyer(m: MessageCourriel): Promise<ResultatEnvoi> {
+  async envoyer(m: MessageCourriel, o: { cleIdempotence?: string } = {}): Promise<ResultatEnvoi> {
     try {
       const rep = await fetch('https://api.resend.com/emails', {
         method: 'POST',
-        headers: { authorization: `Bearer ${this.cle}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${this.cle}`,
+          'content-type': 'application/json',
+          // Resend : même clé pendant 24 h ⇒ même envoi, jamais un doublon.
+          ...(o.cleIdempotence ? { 'Idempotency-Key': o.cleIdempotence.slice(0, 256) } : {}),
+        },
         body: JSON.stringify({
           from: this.expediteur,
           to: [m.a],

@@ -142,12 +142,56 @@ describe('calculerStatistiques', () => {
     ]);
   });
 
-  it('délais moyens de prise en charge', () => {
-    // d1 : 2 j, d2 : 1 j, d4 : 5 j, d6 : 0 j → 2 j
-    expect(stats.delais.echantillon).toBe(4);
-    expect(stats.delais.priseEnChargeMoyenJours).toBe(2);
-    expect(stats.delais.priseEnChargeParUrgenceJours.critique).toBe(2);
+  it('délais moyens de prise en charge (Q-17 : délais nuls exclus ; Q-18 : petits effectifs non stockés)', () => {
+    // d1 : 2 j, d2 : 1 j, d4 : 5 j ; d6 (0 j, ouvert dès sa création) exclu → 8/3 j
+    expect(stats.delais.echantillon).toBe(3);
+    expect(stats.delais.priseEnChargeMoyenJours).toBe(2.7);
+    // Moins de 5 dossiers par niveau d'urgence : la moyenne n'est pas publiée, l'effectif l'est.
+    expect(stats.delais.priseEnChargeParUrgenceJours.critique).toBeNull();
+    expect(stats.delais.echantillonParUrgence?.critique).toBeGreaterThan(0);
     expect(stats.delais.priseEnChargeParUrgenceJours.non_evaluee).toBeNull();
+  });
+
+  it('Q-01 : les compteurs agrégés côté serveur priment et `partiel` est reporté', () => {
+    const s = calculerStatistiques({
+      dossiers: [],
+      comptes: {
+        dossiersParStatut: { actif: 12, clos: 3 },
+        rendezVousParStatut: { realise: 9, manque: 1 },
+        orientationsParStatut: { acceptee: 1, refusee: 1 },
+        motifsCloture: { objectifs_atteints: 3 },
+      },
+      partiel: true,
+    });
+    expect(s.dossiers.total).toBe(15);
+    expect(s.rendezVous.total).toBe(10);
+    expect(s.rendezVous.tauxAbsence).toBe(10);
+    expect(s.orientations.tauxReussite).toBe(50);
+    expect(s.motifsCloture.objectifs_atteints).toBe(3);
+    expect(s.partiel).toBe(true);
+    expect(calculerStatistiques({ dossiers: [] }).partiel).toBeUndefined();
+  });
+
+  it('Q-19 : le découpage mensuel suit le fuseau de l’organisme', () => {
+    const s = calculerStatistiques({
+      maintenant: new Date('2026-03-15T12:00:00Z'),
+      fuseau: 'America/Toronto',
+      dossiers: [
+        {
+          id: 'x',
+          statut: 'actif',
+          domaines: [],
+          urgenceGlobale: null,
+          referentId: null,
+          creeLe: '2026-01-01T00:00:00Z',
+          // 31 janvier 22 h à Toronto = 1er février 03 h UTC : compté en janvier.
+          ouvertLe: '2026-02-01T03:00:00Z',
+        },
+      ],
+    });
+    expect(s.mensuel.at(-1)?.mois).toBe('2026-03');
+    expect(s.mensuel.find((m) => m.mois === '2026-01')?.ouvertures).toBe(1);
+    expect(s.mensuel.find((m) => m.mois === '2026-02')?.ouvertures).toBe(0);
   });
 
   it('orientations et taux de réussite', () => {

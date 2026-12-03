@@ -89,4 +89,17 @@ describe('navigation', () => {
       false,
     );
   });
+
+  it('garde « Documents » accessible quand le dépôt est fermé : lire n’est pas déposer (Q-27)', () => {
+    const depotFerme = {
+      ...DEFAUT_CONFIG_PORTAIL,
+      modules: { ...DEFAUT_CONFIG_PORTAIL.modules, depotPieces: { actif: false } },
+    };
+    const ctx = { ...contexte('beneficiaire', { dossierId: 'd1' }), portail: depotFerme };
+    expect(cheminAutorise(ROUTES_PORTAIL, '/portail/documents/', ctx)).toBe(true);
+    expect(entreesVisibles(ROUTES_PORTAIL, 'principal', ctx).map((e) => e.href)).toContain(
+      '/portail/documents/',
+    );
+    expect(cheminAutorise(ROUTES_PORTAIL, '/portail/documents/', contexte('beneficiaire'))).toBe(false);
+  });
 });

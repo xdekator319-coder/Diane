@@ -5,13 +5,27 @@ import type { Horodatage, TypeNotification } from '@diane/shared';
 
 /**
  * Vrai si `lien` est un chemin INTERNE sûr : commence par un seul `/` (pas `//hote`, pas de schéma
- * `javascript:`/`https:`), sans barre oblique inverse ni caractère de contrôle.
- * Même contrainte que les règles Firestore (`^/([^/].*)?$`), en plus strict.
+ * `javascript:`/`https:`), sans barre oblique inverse, espace ni caractère de contrôle (C0, DEL, C1).
+ * Même contrainte que les règles Firestore (`lienInterneOpt`, S-06).
  */
 export function estLienInterne(lien: string | null | undefined): lien is string {
   if (typeof lien !== 'string' || lien.length === 0 || lien.length > 500) return false;
   if (!/^\/([^/].*)?$/.test(lien)) return false;
-  return !/[\\\u0000-\u001f\u007f]/.test(lien);
+  return !/[\\\s\u0000-\u001f\u007f-\u009f]/.test(lien);
+}
+
+/**
+ * Émetteur affiché d'une notification (S-06) : les règles imposent `emetteurId` = auteur réel pour toute
+ * création client ; son absence signale une notification produite par le serveur (API).
+ */
+export function libelleEmetteur(
+  emetteurId: string | null | undefined,
+  uidCourant: string | null,
+  nomDe: (uid: string) => string | null,
+): string {
+  if (!emetteurId) return 'Système (Diane)';
+  if (emetteurId === uidCourant) return 'Vous';
+  return nomDe(emetteurId) ?? 'Compte hors équipe';
 }
 
 interface NotificationTriable {

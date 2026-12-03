@@ -39,6 +39,7 @@ export type Coordonnees = z.infer<typeof s.coordonneesSchema>;
 export type ConsentementResume = z.infer<typeof s.consentementResumeSchema>;
 export type Cloture = z.infer<typeof s.clotureSchema>;
 export type ClotureSaisie = z.infer<typeof s.clotureSaisieSchema>;
+export type ClotureArchivee = z.infer<typeof s.clotureArchiveeSchema>;
 export type Dossier = z.infer<typeof s.dossierSchema>;
 export type DossierSaisie = z.infer<typeof s.dossierSaisieSchema>;
 export type DossierAvecId = AvecId<Dossier>;

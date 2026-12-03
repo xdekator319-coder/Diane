@@ -44,7 +44,7 @@ import {
   fournisseursDisponibles,
   type FabriqueFournisseur,
 } from './fournisseurs';
-import { detresseDansDernierMessage, filtrerEntrees, verifierBornes } from './garde-fous';
+import { bornerHistorique, detresseDansDernierMessage, filtrerEntrees, verifierBornes } from './garde-fous';
 import { construireInviteSysteme } from './invites';
 import { cheminQuotaAri, compteDepuisDoc, consommerQuotaAri } from './quota';
 
@@ -173,7 +173,7 @@ export function creerRoutesAri(options: OptionsRoutesAri = {}) {
     await verifierLimite(c.env, fs, LIMITES.ariUid, acteur.uid);
     const quotaRestant = await consommerQuotaAri(c.env, fs, acteur.uid, ari.quotaJournalierParUtilisateur);
 
-    const entrees = filtrerEntrees(requete.messages, requete.contexte);
+    const entrees = filtrerEntrees(bornerHistorique(requete.messages), requete.contexte);
     const detresse = detresseDansDernierMessage(requete.messages);
 
     // Audit : qui, audience, fonction, fournisseur, tailles — jamais le contenu.

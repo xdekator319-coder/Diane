@@ -34,7 +34,7 @@ import { OngletMessages } from '@/features/messagerie';
 import { OngletNotes } from '@/features/notes';
 import { OngletOrientations } from '@/features/orientations';
 import { OngletPlan } from '@/features/plan';
-import { journaliser } from '@/lib/audit';
+import { journaliserConsultation } from '@/lib/consultations';
 import { useAuth } from '@/lib/auth/AuthProvider';
 import { refs, useDocument } from '@/lib/firestore';
 
@@ -140,12 +140,12 @@ function FicheDossier() {
   const ref = useMemo(() => (id ? refs.dossier(id) : null), [id]);
   const { donnees: dossier, existe, chargement, accesRefuse, erreur, ecrituresEnAttente } = useDocument(ref);
 
-  // Journal de consultation : une entrée par dossier ouvert (pas à chaque changement d'onglet).
+  // Journal de consultation : une entrée par session de connexion et par dossier (Q-34).
   const journalise = useRef<string | null>(null);
   useEffect(() => {
     if (dossier && journalise.current !== dossier.id) {
       journalise.current = dossier.id;
-      journaliser({ action: 'lecture', cible: { type: 'dossier', id: dossier.id, dossierId: dossier.id } });
+      journaliserConsultation(dossier.id);
     }
   }, [dossier]);
 
@@ -228,6 +228,7 @@ function ContenuFiche({
     <>
       <EnTetePage
         titre={nomComplet(dossier.identite)}
+        titreDocument={`Dossier ${dossier.numero}`}
         filAriane={[{ libelle: 'Dossiers', href: '/dossiers/' }, { libelle: dossier.numero }]}
         actions={<ActionsDossier dossier={dossier} droits={droits} />}
       >

@@ -81,7 +81,7 @@ export function VueGrille({
                   aria-current={j === aujourdhui ? 'date' : undefined}
                   aria-label={`Afficher la journée du ${formaterDateCivile(j, 'complet')}`}
                   className={cn(
-                    'hover:bg-muted focus-visible:ring-ring/50 min-h-11 w-full rounded px-1 text-sm outline-none first-letter:uppercase focus-visible:ring-3 md:min-h-8',
+                    'hover:bg-muted focus-visible:ring-ring min-h-11 w-full rounded px-1 text-sm outline-none first-letter:uppercase focus-visible:ring-3 md:min-h-8',
                     j === aujourdhui && 'text-primary font-semibold',
                   )}
                 >
@@ -151,7 +151,7 @@ export function VueGrille({
                       const d = disposition.get(s.id);
                       if (!r || !d) return null;
                       const top = (s.debutMin - debutH * 60) * PX_PAR_MIN;
-                      const height = Math.max(s.finMin - s.debutMin, 15) * PX_PAR_MIN;
+                      const height = Math.max(s.finMin - s.debutMin, 30) * PX_PAR_MIN;
                       return (
                         <li
                           key={`${s.id}-${s.date}`}
@@ -168,9 +168,9 @@ export function VueGrille({
                             onClick={() => onOuvrir(r)}
                             aria-label={descriptionAccessible(r, fuseau)}
                             className={cn(
-                              'bg-card hover:bg-muted focus-visible:ring-ring/50 flex h-full w-full flex-col overflow-hidden rounded border border-l-4 px-1 text-left text-xs shadow-sm outline-none focus-visible:z-20 focus-visible:ring-3',
+                              'bg-card hover:bg-muted focus-visible:ring-ring flex h-full w-full flex-col overflow-hidden rounded border border-l-4 px-1 text-left text-xs shadow-sm outline-none focus-visible:z-20 focus-visible:ring-3',
                               COULEUR_CATEGORIE[r.categorie],
-                              r.statut === 'annule' && 'line-through opacity-70',
+                              r.statut === 'annule' && 'line-through opacity-80',
                             )}
                           >
                             <span className="font-medium tabular-nums">

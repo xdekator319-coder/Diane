@@ -20,12 +20,13 @@ describe('detailAuditRefus', () => {
 });
 
 describe('estCibleFusionValide', () => {
-  it('refuse le pré-dossier lui-même, un pré-dossier et un dossier refusé', () => {
+  it('refuse le pré-dossier lui-même, un pré-dossier, un dossier refusé, clos ou archivé (S-01 c)', () => {
     expect(estCibleFusionValide({ id: 'p', statut: 'actif' }, 'p')).toBe(false);
     expect(estCibleFusionValide({ id: 'x', statut: 'pre_dossier' }, 'p')).toBe(false);
     expect(estCibleFusionValide({ id: 'x', statut: 'refuse' }, 'p')).toBe(false);
     expect(estCibleFusionValide({ id: 'x', statut: 'actif' }, 'p')).toBe(true);
-    expect(estCibleFusionValide({ id: 'x', statut: 'clos' }, 'p')).toBe(true);
+    expect(estCibleFusionValide({ id: 'x', statut: 'clos' }, 'p')).toBe(false);
+    expect(estCibleFusionValide({ id: 'x', statut: 'archive' }, 'p')).toBe(false);
   });
 });
 

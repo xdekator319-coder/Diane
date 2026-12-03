@@ -34,6 +34,8 @@ export interface JetonFirebaseVerifie {
   fournisseur: string | null;
   /** Secondes epoch de l'authentification. */
   authTime: number;
+  /** Claim `email_verified`. */
+  courrielVerifie: boolean;
   revendications: JWTPayload;
 }
 
@@ -85,6 +87,7 @@ function extraire(p: JWTPayload): JetonFirebaseVerifie {
     secondFacteur: typeof firebase.sign_in_second_factor === 'string' ? firebase.sign_in_second_factor : null,
     fournisseur: typeof firebase.sign_in_provider === 'string' ? firebase.sign_in_provider : null,
     authTime,
+    courrielVerifie: p.email_verified === true,
     revendications: p,
   };
 }

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 
 import { InstallerPwa } from '@/components/commun/InstallerPwa';
+import { ClocheNotifications } from '@/components/coquille/ClocheNotifications';
 import { MenuUtilisateur } from '@/components/coquille/MenuUtilisateur';
 import {
   DemarrageFileTeleversement,
@@ -41,6 +42,7 @@ export function CoquillePortail({ children }: { children: ReactNode }) {
           <div className="ml-auto flex items-center gap-1">
             <InstallerPwa className="hidden sm:inline-flex" />
             <IndicateurSynchronisation />
+            <ClocheNotifications href="/portail/notifications/" />
             <MenuUtilisateur lienProfil="/portail/profil/" />
           </div>
         </div>

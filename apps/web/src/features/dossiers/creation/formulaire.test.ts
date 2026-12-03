@@ -124,6 +124,13 @@ describe('formulaireDossierSchema', () => {
     );
     expect(r.success).toBe(false);
   });
+  it('plafonne l’équipe initiale à 3 membres, référent·e compris·e', () => {
+    const attribution = (referentId: string | null, equipeIds: string[]) =>
+      saisie({ nom: 'Roy', prenom: 'Léa', attribution: { referentId, equipeIds, inclusion: 'aucun' } });
+    expect(formulaireDossierSchema.safeParse(attribution('r', ['a', 'b'])).success).toBe(true);
+    expect(formulaireDossierSchema.safeParse(attribution('r', ['a', 'b', 'r'])).success).toBe(true);
+    expect(formulaireDossierSchema.safeParse(attribution('r', ['a', 'b', 'c'])).success).toBe(false);
+  });
 });
 
 describe('construction du document', () => {

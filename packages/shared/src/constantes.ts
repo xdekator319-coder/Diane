@@ -397,6 +397,13 @@ export const LIBELLES_CONFIDENTIALITE_NOTE: Record<ConfidentialiteNote, string> 
 /** Délai pendant lequel l'auteur peut modifier sa note (heures). */
 export const DELAI_MODIFICATION_NOTE_HEURES = 24;
 
+/**
+ * Taille maximale de l'équipe posée À LA CRÉATION d'un dossier (référent compris) : chaque membre est vérifié
+ * par un get() dans les règles Firestore, dont le budget de 1000 expressions par requête borne ce nombre.
+ * Les membres suivants s'ajoutent ensuite un par écriture (arrayUnion).
+ */
+export const MAX_EQUIPE_INITIALE = 3;
+
 export const HORIZONS_OBJECTIF = ['court', 'moyen', 'long'] as const;
 export type HorizonObjectif = ValeurDe<typeof HORIZONS_OBJECTIF>;
 

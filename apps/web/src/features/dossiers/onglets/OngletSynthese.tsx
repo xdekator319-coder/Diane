@@ -21,6 +21,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 
 import { BadgeUrgence, Chargement, lienFicheDossier, nomMembre, useMembresEquipe } from '@/components/commun';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Progress } from '@/components/ui/progress';
 import { useAuth } from '@/lib/auth';
 import { dateCivileAujourdhui, formaterDate, formaterDateHeure } from '@/lib/dates';
@@ -92,9 +93,14 @@ export function OngletSynthese({ dossier }: { dossier: DossierAvecId }) {
   });
   const faites = etapes.filter((e) => e.fait).length;
   const parcoursCharge = !foyer.chargement && !contacts.chargement && !objectifs.chargement;
+  // Q-32 : un échec de lecture ne doit pas faire croire à des étapes « à faire ».
+  const erreurParcours =
+    foyer.erreur ?? contacts.erreur ?? (objectifs.accesRefuse ? null : objectifs.erreur) ?? null;
   const referent = dossier.referentId ? parUid.get(dossier.referentId) : undefined;
   const age = calculerAge(dossier.identite.dateNaissance);
-  const urgencesEvaluees = DOMAINES_EVALUATION.filter((d) => dossier.urgences[d]);
+  // Q-30 : le détail par domaine relève de l'évaluation, réservée aux profils « sensibles » ; l'accueil
+  // et l'admin « fiche administrative » ne voient que l'urgence globale (masquage d'interface seul).
+  const urgencesEvaluees = droits.lireSensible ? DOMAINES_EVALUATION.filter((d) => dossier.urgences[d]) : [];
 
   return (
     <div className="space-y-4">
@@ -176,10 +182,18 @@ export function OngletSynthese({ dossier }: { dossier: DossierAvecId }) {
         <Section
           id="parcours"
           titre="Parcours d’ouverture"
-          description={parcoursCharge ? `${faites} étape(s) sur ${etapes.length}` : undefined}
+          description={
+            parcoursCharge && !erreurParcours ? `${faites} étape(s) sur ${etapes.length}` : undefined
+          }
         >
           {!parcoursCharge ? (
             <Chargement variante="lignes" lignes={4} />
+          ) : erreurParcours ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                Le parcours n’a pas pu être vérifié : {erreurParcours.message}
+              </AlertDescription>
+            </Alert>
           ) : (
             <div className="space-y-3">
               <Progress
@@ -217,17 +231,32 @@ export function OngletSynthese({ dossier }: { dossier: DossierAvecId }) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Section id="evolutions" titre="Dernières évolutions">
+          {evolutions.erreur && (
+            <Alert variant="destructive" className="mb-3">
+              <AlertDescription>
+                Une partie de l’activité n’a pas pu être chargée : {evolutions.erreur.message}
+              </AlertDescription>
+            </Alert>
+          )}
           {evolutions.chargement ? (
             <Chargement variante="lignes" lignes={3} />
           ) : evolutions.recents.length === 0 ? (
-            <p className="text-muted-foreground text-sm">Aucune activité récente visible.</p>
+            !evolutions.erreur && (
+              <p className="text-muted-foreground text-sm">Aucune activité récente visible.</p>
+            )
           ) : (
             <ListeEvolutions dossierId={dossier.id} elements={evolutions.recents} />
           )}
         </Section>
         {droits.lireAgenda && (
           <Section id="a-venir" titre="Rendez-vous à venir">
-            {evolutions.aVenir.length === 0 ? (
+            {evolutions.chargementAVenir ? (
+              <Chargement variante="lignes" lignes={2} />
+            ) : evolutions.erreurAVenir ? (
+              <Alert variant="destructive">
+                <AlertDescription>{evolutions.erreurAVenir.message}</AlertDescription>
+              </Alert>
+            ) : evolutions.aVenir.length === 0 ? (
               <p className="text-muted-foreground text-sm">Aucun rendez-vous à venir.</p>
             ) : (
               <ListeEvolutions dossierId={dossier.id} elements={evolutions.aVenir} icone={CalendarIcon} />

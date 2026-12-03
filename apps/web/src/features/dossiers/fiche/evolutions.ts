@@ -171,6 +171,16 @@ export function useEvolutions(dossier: DossierAvecId, droits: DroitsFiche) {
     [rendezVous.donnees],
   );
 
-  const chargement = [notes, evaluations, consentements, documents, orientations].some((e) => e.chargement);
-  return { recents, aVenir, chargement };
+  const sources = [notes, evaluations, consentements, documents, orientations];
+  const chargement = sources.some((e) => e.chargement);
+  // Q-32 : un échec de lecture n'est jamais présenté comme « aucune activité ».
+  const erreur = sources.find((e) => e.erreur)?.erreur ?? null;
+  return {
+    recents,
+    aVenir,
+    chargement,
+    erreur,
+    chargementAVenir: rendezVous.chargement,
+    erreurAVenir: rendezVous.erreur,
+  };
 }

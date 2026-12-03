@@ -20,8 +20,20 @@ describe('RenduMarkdown', () => {
     expect(container.querySelector('script')).toBeNull();
     expect(container.querySelector('b')).toBeNull();
     expect(container.querySelector('img')).toBeNull();
-    const lien = container.querySelector('a');
-    expect(lien?.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.innerHTML).not.toMatch(/javascript:/i);
+  });
+
+  it('n’affiche aucun lien cliquable : le texte et l’adresse restent en clair (S-34)', () => {
+    const { container } = render(
+      <RenduMarkdown
+        texte={'Voir [le formulaire](https://piege.exemple/connexion) ou https://autre.exemple'}
+      />,
+    );
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.textContent).toContain('le formulaire');
+    expect(container.textContent).toContain('https://piege.exemple/connexion');
+    expect(container.textContent).toContain('https://autre.exemple');
   });
 });
 

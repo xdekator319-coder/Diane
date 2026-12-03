@@ -206,3 +206,18 @@ describe('téléchargement', () => {
     expect(await r.text()).not.toContain('%PDF');
   });
 });
+
+describe('S-19 : objet R2 écrit seulement après validation des métadonnées', () => {
+  it('échec R2 → métadonnées remises dans leur état antérieur, erreur renvoyée', async () => {
+    const put = sim.r2.put.bind(sim.r2);
+    sim.r2.put = () => Promise.reject(new Error('R2 indisponible'));
+    const r = await televerser('int1', PDF, 'application/pdf');
+    expect(r.status).toBeGreaterThanOrEqual(500);
+    const meta = sim.lire('dossiers/d1/documents/doc1')!;
+    expect(meta.fichier).toBeUndefined();
+    expect(meta.statut).toBe('demande');
+    sim.r2.put = put;
+    expect((await televerser('int1', PDF, 'application/pdf')).status).toBe(200);
+    expect(sim.r2.objets.has(cleR2Fichier('d1', 'doc1'))).toBe(true);
+  });
+});

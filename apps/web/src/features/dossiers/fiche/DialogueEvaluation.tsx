@@ -289,7 +289,7 @@ function FormulaireEvaluation({
                               key={n}
                               htmlFor={`${i}-${n}`}
                               title={LIBELLES_ECHELLE_INDICATEUR[n]}
-                              className="has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/10 flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md border px-2 md:min-h-8"
+                              className="has-data-[state=checked]:border-primary has-data-[state=checked]:bg-primary/10 has-focus-visible:ring-ring border-input flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md border px-2 has-focus-visible:ring-3 md:min-h-8"
                             >
                               <RadioGroupItem
                                 id={`${i}-${n}`}

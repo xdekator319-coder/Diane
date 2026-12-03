@@ -271,6 +271,14 @@ export function libellePeriode(stats: StatistiquesGlobales): string {
   return `${libelleMois(premier)} à ${libelleMois(dernier)}`;
 }
 
+/**
+ * Période annoncée dans un export (Q-19) : les totaux (dossiers, orientations, rendez-vous, motifs, délais)
+ * sont cumulés depuis la mise en service ; seul le tableau mensuel couvre les 12 derniers mois.
+ */
+export function libellePeriodeExport(stats: StatistiquesGlobales): string {
+  return `Totaux cumulés depuis la mise en service ; activité mensuelle : ${libellePeriode(stats)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Tableaux de rapport (affichage tabulaire et exports)
 // ---------------------------------------------------------------------------
@@ -294,12 +302,33 @@ export interface OptionsTableaux {
 }
 
 export const MENTION_EFFECTIF_INSUFFISANT = 'Effectif insuffisant';
+/** Cellule masquée par suppression complémentaire (sa valeur permettrait de retrouver une cellule « < 5 »). */
+export const MENTION_MASQUE_COMPLEMENTAIRE = 'Masqué';
+
+/**
+ * Masque une série dont la somme est publiée ou déductible (Q-18) : chaque effectif de 1 à 4 devient « < 5 » ;
+ * si UNE SEULE cellule est ainsi masquée, la plus petite autre cellule non nulle l'est aussi (suppression
+ * complémentaire), sinon la cellule masquée se retrouverait par soustraction du total.
+ */
+export function masquerSerie(valeurs: readonly number[]): ValeurCellule[] {
+  const petits = valeurs.map((v) => v > 0 && v < SEUIL_PETITS_EFFECTIFS);
+  const cellules: ValeurCellule[] = valeurs.map((v) => masquerPetitsEffectifs(v));
+  if (petits.filter(Boolean).length === 1) {
+    let indice = -1;
+    valeurs.forEach((v, i) => {
+      if (!petits[i] && v > 0 && (indice < 0 || v < valeurs[indice]!)) indice = i;
+    });
+    if (indice >= 0) cellules[indice] = MENTION_MASQUE_COMPLEMENTAIRE;
+  }
+  return cellules;
+}
 export const NON_DISPONIBLE = 'Non disponible';
 
 export const MENTION_ANONYMISATION =
   `Données agrégées et anonymisées : aucune information permettant d’identifier une personne accompagnée. ` +
   `Les effectifs de 1 à ${SEUIL_PETITS_EFFECTIFS - 1} sont masqués (« < ${SEUIL_PETITS_EFFECTIFS} ») et les ` +
-  `moyennes ou taux calculés sur moins de ${SEUIL_PETITS_EFFECTIFS} cas ne sont pas publiés, afin de prévenir toute réidentification.`;
+  `moyennes ou taux calculés sur moins de ${SEUIL_PETITS_EFFECTIFS} cas ne sont pas publiés ; une cellule supplémentaire ` +
+  `est masquée (« ${MENTION_MASQUE_COMPLEMENTAIRE} ») quand un total permettrait de retrouver une valeur masquée, afin de prévenir toute réidentification.`;
 
 /** Construit les tableaux thématiques d'un document de statistiques. */
 export function construireTableaux(stats: StatistiquesGlobales, options: OptionsTableaux): TableauStat[] {
@@ -311,32 +340,44 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
     if (masquer && effectif > 0 && effectif < SEUIL_PETITS_EFFECTIFS) return MENTION_EFFECTIF_INSUFFISANT;
     return valeur ?? NON_DISPONIBLE;
   };
+  /** Effectifs d'une série à total publié : suppression complémentaire quand on masque (Q-18). */
+  const effSerie = (serie: readonly PointSerie[]): ValeurCellule[] =>
+    masquer ? masquerSerie(serie.map((p) => valeurSure(p.valeur))) : serie.map((p) => valeurSure(p.valeur));
   const repartition = (
     id: string,
     titre: string,
     entete: string,
     serie: PointSerie[],
     note?: string,
-  ): TableauStat => ({
-    id,
-    titre,
-    colonnes: [entete, 'Nombre'],
-    lignes: serie.map((p) => [p.libelle, eff(p.valeur)]),
-    ...(note ? { note } : {}),
-  });
+  ): TableauStat => {
+    const cellules = effSerie(serie);
+    return {
+      id,
+      titre,
+      colonnes: [entete, 'Nombre'],
+      lignes: serie.map((p, i) => [p.libelle, cellules[i] ?? null]),
+      ...(note ? { note } : {}),
+    };
+  };
 
   const series = preparerSeries(stats);
   const cles = indicateursCles(stats);
   const tableaux: TableauStat[] = [];
+  // La synthèse reprend des cellules de « Dossiers par statut » : mêmes masques, total compris.
+  const cellulesStatuts = effSerie(series.statuts);
+  const statut = (cle: string): ValeurCellule => {
+    const i = series.statuts.findIndex((p) => p.cle === cle);
+    return i >= 0 ? (cellulesStatuts[i] ?? null) : null;
+  };
 
   tableaux.push({
     id: 'synthese',
     titre: 'Synthèse',
     colonnes: ['Indicateur', 'Valeur'],
     lignes: [
-      ['Dossiers actifs', eff(cles.dossiersActifs)],
-      ['Dossiers en attente', eff(cles.dossiersEnAttente)],
-      ['Pré-dossiers à valider', eff(cles.preDossiers)],
+      ['Dossiers actifs', statut('actif')],
+      ['Dossiers en attente', statut('en_attente')],
+      ['Pré-dossiers à valider', statut('pre_dossier')],
       ['Dossiers (tous statuts)', eff(cles.totalDossiers)],
       ['Délai moyen de prise en charge (jours)', mesure(cles.delaiMoyenJours, cles.echantillonDelai)],
       ['Taux d’orientations réussies (%)', mesure(cles.tauxReussiteOrientations, cles.orientationsAbouties)],
@@ -364,6 +405,14 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
   );
 
   const echantillon = cles.echantillonDelai;
+  // Q-18 : chaque délai par urgence est masqué selon SON effectif (pas l'effectif global). Agrégat
+  // ancien sans effectif par urgence : non publié quand on masque.
+  const echantillonUrgence = (u: (typeof CLES_URGENCE_STAT)[number]): number =>
+    stats.delais.echantillonParUrgence
+      ? valeurSure(stats.delais.echantillonParUrgence[u])
+      : masquer
+        ? 1
+        : echantillon;
   tableaux.push({
     id: 'delais',
     titre: 'Délais de prise en charge',
@@ -372,10 +421,10 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
       ['Tous niveaux', mesure(stats.delais.priseEnChargeMoyenJours, echantillon)],
       ...CLES_URGENCE_STAT.map((u): ValeurCellule[] => [
         LIBELLES_URGENCE_STAT[u],
-        mesure(stats.delais.priseEnChargeParUrgenceJours[u] ?? null, echantillon),
+        mesure(stats.delais.priseEnChargeParUrgenceJours[u] ?? null, echantillonUrgence(u)),
       ]),
     ],
-    note: `Délai entre la création du dossier et son ouverture officielle. Dossiers pris en compte : ${String(eff(echantillon))}.`,
+    note: `Délai entre la création du dossier (pré-demande) et son ouverture officielle ; les dossiers ouverts dès leur création par l’équipe (délai nul) sont exclus. Dossiers pris en compte : ${String(eff(echantillon))}.`,
   });
 
   if (options.inclureFileActive) {
@@ -383,7 +432,7 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
       id: 'file_active',
       titre: 'File active par intervenant',
       colonnes: ['Intervenant·e', 'Dossiers actifs ou en attente'],
-      lignes: series.fileActive.map((p) => [p.libelle, eff(p.valeur)]),
+      lignes: series.fileActive.map((p, i, liste) => [p.libelle, effSerie(liste)[i] ?? null]),
       note: 'Dossiers dont l’intervenant·e est référent·e.',
     });
   }
@@ -391,7 +440,10 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
   tableaux.push({
     ...repartition('orientations', 'Orientations', 'Statut de l’orientation', series.orientations),
     lignes: [
-      ...series.orientations.map((p): ValeurCellule[] => [p.libelle, eff(p.valeur)]),
+      ...series.orientations.map((p, i): ValeurCellule[] => [
+        p.libelle,
+        effSerie(series.orientations)[i] ?? null,
+      ]),
       ['Total', eff(stats.orientations.total)],
       ['Taux de réussite (%)', mesure(stats.orientations.tauxReussite, cles.orientationsAbouties)],
     ],
@@ -400,7 +452,10 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
   tableaux.push({
     ...repartition('rendez_vous', 'Rendez-vous', 'Statut du rendez-vous', series.rendezVous),
     lignes: [
-      ...series.rendezVous.map((p): ValeurCellule[] => [p.libelle, eff(p.valeur)]),
+      ...series.rendezVous.map((p, i): ValeurCellule[] => [
+        p.libelle,
+        effSerie(series.rendezVous)[i] ?? null,
+      ]),
       ['Total', eff(stats.rendezVous.total)],
       ['Taux d’absence (%)', mesure(stats.rendezVous.tauxAbsence, cles.rdvRealises + cles.rdvManques)],
     ],
@@ -411,7 +466,7 @@ export function construireTableaux(stats: StatistiquesGlobales, options: Options
     titre: 'Activité mensuelle',
     colonnes: ['Mois', 'Ouvertures', 'Clôtures'],
     lignes: series.mensuel.map((m) => [m.libelle, eff(m.ouvertures), eff(m.clotures)]),
-    note: '12 derniers mois, mois en cours inclus.',
+    note: '12 derniers mois, mois en cours inclus (les autres tableaux sont cumulés depuis la mise en service).',
   });
   tableaux.push(repartition('motifs_cloture', 'Motifs de clôture', 'Motif', series.motifsCloture));
   tableaux.push({

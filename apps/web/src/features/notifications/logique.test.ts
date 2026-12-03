@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { enPaquets, estLienInterne, filtrerNotifications, trierNotifications } from './logique';
+import {
+  enPaquets,
+  estLienInterne,
+  filtrerNotifications,
+  libelleEmetteur,
+  trierNotifications,
+} from './logique';
 
 describe('estLienInterne', () => {
   it('accepte les chemins internes', () => {
@@ -17,6 +23,19 @@ describe('estLienInterne', () => {
     expect(estLienInterne('')).toBe(false);
     expect(estLienInterne(undefined)).toBe(false);
     expect(estLienInterne(`/${'a'.repeat(600)}`)).toBe(false);
+    expect(estLienInterne('/a b')).toBe(false);
+    expect(estLienInterne('/a\u0085b')).toBe(false);
+    expect(estLienInterne('/a b')).toBe(false);
+  });
+});
+
+describe('libelleEmetteur', () => {
+  const nomDe = (uid: string) => (uid === 'm1' ? 'Léa Roy' : null);
+  it('distingue système, soi, membre connu et compte hors équipe', () => {
+    expect(libelleEmetteur(undefined, 'moi', nomDe)).toBe('Système (Diane)');
+    expect(libelleEmetteur('moi', 'moi', nomDe)).toBe('Vous');
+    expect(libelleEmetteur('m1', 'moi', nomDe)).toBe('Léa Roy');
+    expect(libelleEmetteur('x', 'moi', nomDe)).toBe('Compte hors équipe');
   });
 });
 

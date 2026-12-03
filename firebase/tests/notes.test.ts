@@ -83,6 +83,40 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}/notes', () => {
       await ok(getDoc(doc(bd(t.env, 'adminNotes1'), `${N}/confAdmin`)));
     });
 
+    // S-08 (test négatif de l'audit) : être dans le cercle ne suffit pas à un intervenant hors équipe.
+    it('cercle : intervenant hors équipe refusé, même nommé dans le cercle ; l’auteur garde l’accès', async () => {
+      await sansRegles(t.env, (db) =>
+        setDoc(doc(db, `${N}/confHors`), {
+          auteurId: 'interv-equipe',
+          auteurNom: 'Test interv-equipe',
+          date: ilYA(1),
+          modalite: 'entretien',
+          thematiques: ['social'],
+          contenu: 'Contenu',
+          confidentialite: 'confidentielle',
+          cercle: ['interv-equipe', 'interv-hors'],
+          creeLe: ilYA(1),
+          creePar: 'interv-equipe',
+          modifieLe: ilYA(1),
+          modifiePar: 'interv-equipe',
+        }),
+      );
+      await ko(getDoc(doc(bd(t.env, 'intervenantHors'), `${N}/confHors`)));
+      await ko(
+        getDocs(
+          query(
+            collection(bd(t.env, 'intervenantHors'), N),
+            where('cercle', 'array-contains', 'interv-hors'),
+          ),
+        ),
+      );
+      // Auteur retiré de l'équipe : il relit encore sa propre note confidentielle.
+      await sansRegles(t.env, (db) =>
+        updateDoc(doc(db, 'dossiers/D1'), { equipeIds: ['interv-equipe2'], referentId: 'interv-equipe2' }),
+      );
+      await ok(getDoc(doc(bd(t.env, 'intervenant'), `${N}/confHors`)));
+    });
+
     it('bénéficiaire, bénévole : jamais', async () => {
       await ko(getDoc(doc(bd(t.env, 'beneficiaire'), `${N}/conf1`)));
       await ko(getDoc(doc(bd(t.env, 'benevole'), `${N}/conf1`)));
@@ -160,6 +194,17 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}/notes', () => {
           nouvelleNote('interv-equipe', { confidentialite: 'confidentielle', cercle: ['interv-equipe'] }),
         ),
       );
+    });
+
+    // S-17 : auteurNom = « prénom nom » du profil de l'auteur (pas d'usurpation du nom affiché).
+    it('auteurNom usurpé refusé ; dossier fermé : aucune note (Q-20)', async () => {
+      const db = bd(t.env, 'intervenant');
+      await ko(setDoc(doc(db, `${N}/x`), nouvelleNote('interv-equipe', { auteurNom: 'Directrice' })));
+      await ko(
+        setDoc(doc(db, `${N}/x`), nouvelleNote('interv-equipe', { auteurNom: 'Test interv-equipe2' })),
+      );
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/D1'), { statut: 'clos' }));
+      await ko(setDoc(doc(db, `${N}/x`), nouvelleNote('interv-equipe')));
     });
 
     it('validation : contenu vide ou trop long, modalité inconnue, champ inattendu, cercle trop grand', async () => {

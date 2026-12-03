@@ -78,7 +78,7 @@ export function SelecteurPartenaire({
                   aria-pressed={actif}
                   onClick={() => onChange(p)}
                   className={cn(
-                    'hover:bg-muted focus-visible:ring-ring/50 flex min-h-11 w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm outline-none focus-visible:ring-3',
+                    'hover:bg-muted focus-visible:ring-ring flex min-h-11 w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm outline-none focus-visible:ring-3',
                     actif && 'border-primary bg-primary/5',
                   )}
                 >

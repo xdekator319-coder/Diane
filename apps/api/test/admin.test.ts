@@ -220,13 +220,44 @@ describe('gestion des comptes par le superadmin', () => {
     expect(sim.comptes.get('int1')!.validSince).toBeDefined();
   });
 
-  it('lien de mot de passe : renvoyé au superadmin', async () => {
+  it('S-09 : lien de mot de passe jamais renvoyé en production, courriel envoyé par Firebase', async () => {
     const r = await appeler('POST', '/api/admin/utilisateurs/int1/lien-mot-de-passe', 'sa1', {
       envoyerCourriel: false,
     });
     expect(r.status).toBe(200);
-    expect(r.json.lien).toMatch(/^https:\/\//);
-    expect(r.json.courrielEnvoye).toBe(false);
+    expect(r.json.lien).toBeUndefined();
+    expect(r.json).toMatchObject({ courrielEnvoye: true, courriel: 'int1@exemple.test' });
+    const oob = sim.appelsVers(':sendOobCode').map((x) => x.corps as Record<string, unknown>);
+    expect(oob.length).toBeGreaterThan(0);
+    expect(oob.every((c) => c.returnOobLink === undefined && c.requestType === 'PASSWORD_RESET')).toBe(true);
+    expect(sim.collection('audit').some((x) => String(sim.lire(x)?.details).includes('envoyé'))).toBe(true);
+  });
+
+  it('S-09 : le lien n’est renvoyable qu’en développement avec l’émulateur Auth', async () => {
+    const { lienRenvoyable } = await import('../src/routes/admin-utilisateurs');
+    expect(lienRenvoyable(env)).toBe(false);
+    expect(lienRenvoyable({ ...env, ENVIRONMENT: 'dev' })).toBe(false);
+    expect(
+      lienRenvoyable({ ...env, ENVIRONMENT: 'dev', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' }),
+    ).toBe(true);
+    expect(
+      lienRenvoyable({ ...env, ENVIRONMENT: 'production', FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099' }),
+    ).toBe(false);
+  });
+
+  it('S-10 : désactivation et réinitialisation MFA invalident les jetons déjà émis', async () => {
+    const ancien = await jeton('int1');
+    expect((await app.request('/api/moi', requeteJson('GET', ancien), env)).status).toBe(200);
+    expect((await appeler('POST', '/api/admin/utilisateurs/int1/reinitialiser-mfa', 'sa1')).status).toBe(200);
+    expect(sim.lire('utilisateurs/int1')?.jetonsValidesApres).toBeDefined();
+    const refus = await app.request('/api/moi', requeteJson('GET', ancien), env);
+    expect(refus.status).toBe(401);
+    // Une nouvelle connexion (auth_time postérieur) est acceptée.
+    const neuf = await jetonId({ uid: 'int1', role: 'intervenant', totp: true, authTimeDecalage: 5 });
+    expect((await app.request('/api/moi', requeteJson('GET', neuf), env)).status).toBe(200);
+
+    expect((await appeler('PATCH', '/api/admin/utilisateurs/sa2', 'sa1', { actif: false })).status).toBe(200);
+    expect(sim.lire('utilisateurs/sa2')?.jetonsValidesApres).toBeDefined();
   });
 });
 

@@ -155,6 +155,25 @@ describe.skipIf(!SOUS_EMULATEUR)('plan, messagerie et modules du portail', () =>
       },
     );
 
+    // S-17 : nom affiché = profil de l'auteur ; Q-20 : pas de nouveau message sur un dossier fermé.
+    it('auteurNom usurpé refusé ; dossier clos : plus de message, accusé de lecture permis', async () => {
+      const db = bd(t.env, 'intervenant');
+      await ko(
+        setDoc(
+          doc(db, 'dossiers/D1/messages/u1'),
+          nouveauMessage('interv-equipe', 'personnel', { auteurNom: 'Direction' }),
+        ),
+      );
+      await ko(
+        setDoc(
+          doc(bd(t.env, 'beneficiaire'), 'dossiers/D1/messages/u2'),
+          nouveauMessage('benef', 'beneficiaire', { auteurNom: 'Test interv-equipe' }),
+        ),
+      );
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/D1'), { statut: 'clos' }));
+      await ko(setDoc(doc(db, 'dossiers/D1/messages/u3'), nouveauMessage('interv-equipe', 'personnel')));
+    });
+
     it('création : auteur et rôle d’auteur cohérents, pas de champ inattendu', async () => {
       await ko(
         setDoc(

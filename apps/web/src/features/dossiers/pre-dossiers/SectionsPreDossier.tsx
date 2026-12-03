@@ -30,6 +30,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/lib/auth';
 import { formaterDate } from '@/lib/dates';
 import { refs, useCollection, useDocument } from '@/lib/firestore';
+import { lienTelephone } from '@/lib/telephone';
 
 import { IndicateurConsentement } from '../liste/IndicateurConsentement';
 import { contextePreDossier } from './regles';
@@ -112,12 +113,16 @@ export function SectionCoordonnees({ dossier }: { dossier: AvecId<Dossier> }) {
             <ul>
               {c.telephones.map((t) => (
                 <li key={`${t.numero}-${t.type}`}>
-                  <a
-                    href={`tel:${t.numero.replace(/[^\d+]/g, '')}`}
-                    className="underline-offset-4 hover:underline"
-                  >
-                    {t.numero}
-                  </a>{' '}
+                  {lienTelephone(t.numero) ? (
+                    <a
+                      href={lienTelephone(t.numero) ?? undefined}
+                      className="underline-offset-4 hover:underline"
+                    >
+                      {t.numero}
+                    </a>
+                  ) : (
+                    t.numero
+                  )}{' '}
                   <span className="text-muted-foreground">
                     ({LIBELLES_TYPE_TELEPHONE[t.type]}
                     {t.principal ? ', principal' : ''})

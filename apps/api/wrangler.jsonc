@@ -27,8 +27,10 @@
   "r2_buckets": [{ "binding": "DOCUMENTS", "bucket_name": "diane-documents" }],
   "ai": { "binding": "AI" },
   "triggers": {
-    // Chaque heure : rappels de rendez-vous. Chaque jour à 9 h UTC : inactivité, échéances, statistiques.
-    "crons": ["0 * * * *", "0 9 * * *"],
+    // Chaque heure : rappels de rendez-vous. Chaque jour (UTC) : 9 h inactivité, échéances, consentements ;
+    // 9 h 30 statistiques ; 10 h conservation et purges. Un déclencheur par lot : chacun dispose de ses
+    // 50 sous-requêtes (palier gratuit : 5 déclencheurs au plus par compte, 4 utilisés ici).
+    "crons": ["0 * * * *", "0 9 * * *", "30 9 * * *", "0 10 * * *"],
   },
   "vars": {
     "FIREBASE_PROJECT_ID": "diane-dossiers-sociaux",
@@ -38,8 +40,10 @@
     // À définir au déploiement (non secret) :
     // "COURRIEL_EXPEDITEUR": "Diane <notifications@…>",          expéditeur Resend (domaine vérifié)
   },
-  // Limitation de débit en rafale (facultative, voir src/lib/limites.ts). Sans elle, seuls les compteurs
-  // Firestore s'appliquent. Décommenter si la liaison est disponible pour le compte :
+  // Limitation de débit en rafale (facultative, voir src/lib/limites.ts). Sans elle s'appliquent le filtre en
+  // mémoire de chaque isolat puis les compteurs Firestore. La documentation Cloudflare ne confirme pas la
+  // disponibilité de la liaison sur le palier gratuit (Wrangler ≥ 4.36) : la décommenter après vérification
+  // sur le compte (un déploiement refusé l'indiquera) :
   // "ratelimits": [{ "name": "LIMITE_RAFALE", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }],
   "observability": { "enabled": true },
   // Secrets (jamais dans le dépôt) : wrangler secret put FIREBASE_SERVICE_ACCOUNT

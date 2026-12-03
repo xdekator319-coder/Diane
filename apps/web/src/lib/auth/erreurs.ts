@@ -56,3 +56,23 @@ export function codeErreur(erreur: unknown): string {
 export function messageErreurAuth(erreur: unknown): string {
   return MESSAGES[codeErreur(erreur)] ?? MESSAGE_PAR_DEFAUT;
 }
+
+/** Codes qui, à la connexion, distingueraient un compte inexistant, désactivé ou un mauvais mot de passe. */
+const CODES_IDENTIFIANTS = new Set([
+  'auth/invalid-credential',
+  'auth/invalid-login-credentials',
+  'auth/wrong-password',
+  'auth/user-not-found',
+  'auth/user-disabled',
+]);
+
+export const MESSAGE_CONNEXION_REFUSEE =
+  'Courriel ou mot de passe incorrect, ou compte inactif. Si le problème persiste, communiquez avec votre organisme.';
+
+/**
+ * Message de l'écran de connexion (S-26) : un seul message pour « compte inconnu », « mot de passe erroné »
+ * et « compte désactivé » — l'écran ne permet pas de savoir si une adresse a un compte.
+ */
+export function messageErreurConnexion(erreur: unknown): string {
+  return CODES_IDENTIFIANTS.has(codeErreur(erreur)) ? MESSAGE_CONNEXION_REFUSEE : messageErreurAuth(erreur);
+}

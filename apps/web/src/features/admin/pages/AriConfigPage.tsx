@@ -110,13 +110,22 @@ function FormulaireAri({
   const actif = useWatch({ control: form.control, name: 'actif' });
   const fournisseur = useWatch({ control: form.control, name: 'fournisseur' });
   const disponibiliteConnue = Object.values(dispo).every((d) => d !== 'inconnue');
+  /** Fournisseur externe enregistré sans acceptation explicite : l'API utilise Workers AI à la place (S-34). */
+  const aAccepter =
+    actif && FOURNISSEURS_EXTERNES.includes(fournisseur) && initial.fournisseurExterneAccepte !== true;
 
   const soumettre = form.handleSubmit(async (v) => {
-    const config = configAriSaisieSchema.parse({ ...v, modele: v.modele || undefined });
+    const externe = FOURNISSEURS_EXTERNES.includes(v.fournisseur);
+    // S-34 : un fournisseur externe n'est utilisé par l'API qu'après acceptation explicite (cette confirmation).
+    const config = configAriSaisieSchema.parse({
+      ...v,
+      modele: v.modele || undefined,
+      fournisseurExterneAccepte: externe,
+    });
     const versExterne =
       config.actif &&
-      FOURNISSEURS_EXTERNES.includes(config.fournisseur) &&
-      config.fournisseur !== initial.fournisseur;
+      externe &&
+      (config.fournisseur !== initial.fournisseur || initial.fournisseurExterneAccepte !== true);
     const ouvreContexte = config.contexteDossier && !initial.contexteDossier;
     if (versExterne || ouvreContexte) {
       const ok = await confirmer({
@@ -127,7 +136,8 @@ function FormulaireAri({
               <span className="mb-2 block">
                 Les questions posées à Ari seront transmises à {LIBELLES_FOURNISSEUR_ARI[config.fournisseur]},
                 un fournisseur externe : vérifiez que ses conditions (hébergement, non-réutilisation des
-                données) sont compatibles avec vos obligations.
+                données) sont compatibles avec vos obligations. Sans cette confirmation, Ari reste sur Workers
+                AI.
               </span>
             )}
             {ouvreContexte && (
@@ -278,6 +288,15 @@ function FormulaireAri({
                 <AlertDescription>Avec « Aucun », Ari reste activée mais ne répond pas.</AlertDescription>
               </Alert>
             )}
+            {aAccepter && (
+              <Alert>
+                <InfoIcon aria-hidden />
+                <AlertDescription>
+                  Ce fournisseur externe n’a pas encore été accepté : Ari utilise Workers AI tant que vous
+                  n’enregistrez pas en confirmant le transfert des données.
+                </AlertDescription>
+              </Alert>
+            )}
             <FormField
               control={form.control}
               name="modele"
@@ -359,7 +378,11 @@ function FormulaireAri({
         </Card>
 
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" className="h-11 md:h-9" disabled={envoi || !form.formState.isDirty}>
+          <Button
+            type="submit"
+            className="h-11 md:h-9"
+            disabled={envoi || (!form.formState.isDirty && !aAccepter)}
+          >
             {envoi && <Spinner aria-hidden />}
             Enregistrer
           </Button>

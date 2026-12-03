@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { useAuth } from '@/lib/auth/AuthProvider';
 import { EcranSession } from '@/lib/auth/EcranSession';
-import { messageErreurAuth } from '@/lib/auth/erreurs';
+import { messageErreurConnexion } from '@/lib/auth/erreurs';
 import { GardeRoute } from '@/lib/auth/GardeRoute';
 import { CHEMINS, cheminRetourSur, MOTIFS_CONNEXION, type MotifConnexion } from '@/lib/auth/redirections';
 import { connecter } from '@/lib/auth/session';
@@ -63,7 +63,7 @@ function FormulaireConnexion() {
       }
       // `connecte` : la garde du groupe redirige dès que la session est prête (le bouton reste occupé).
     } catch (e) {
-      setErreur(messageErreurAuth(e));
+      setErreur(messageErreurConnexion(e));
       setEnvoi(false);
       form.setFocus('motDePasse');
     }

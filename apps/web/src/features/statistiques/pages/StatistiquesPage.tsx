@@ -330,7 +330,7 @@ function TableauDeBord({
         ) : null}
         <CarteGraphique
           titre="Délais de prise en charge"
-          description="Délai moyen entre la création du dossier et son ouverture officielle, par urgence."
+          description="Délai moyen entre la pré-demande (création du dossier) et son ouverture officielle, par urgence ; les dossiers ouverts dès leur création sont exclus."
           vide={stats.delais.echantillon === 0}
           graphique={
             <BarresHorizontales

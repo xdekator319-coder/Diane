@@ -23,6 +23,7 @@ import {
   type SalleSaisie,
   type StatutRendezVous,
   type TypeRendezVous,
+  lectureAgendaComplete,
 } from '@diane/shared';
 import {
   deleteField,
@@ -159,7 +160,27 @@ export function nettoyerLieu(lieu: LieuRendezVous): LieuRendezVous {
 // Lectures
 // ---------------------------------------------------------------------------
 
-/** Rendez-vous débutant dans [debut, fin[ ; filtré côté serveur sur un·e intervenant·e si donné. */
+/**
+ * S-07 : uid auquel restreindre les requêtes `rendezVous` (filtre `intervenantIds array-contains`)
+ * quand l'acteur ne peut pas lire tout l'agenda ; `null` si la lecture complète est permise.
+ */
+export function filtreAgenda(
+  acteur: Acteur | null,
+  config?: { securite?: { partageEquipeBase?: boolean } },
+): string | null {
+  if (!acteur) return null;
+  return lectureAgendaComplete(acteur, config) ? null : acteur.uid;
+}
+
+export function useFiltreAgenda(): string | null {
+  const { acteur, config } = useAuth();
+  return useMemo(() => filtreAgenda(acteur, config), [acteur, config]);
+}
+
+/**
+ * Rendez-vous débutant dans [debut, fin[ ; filtré côté serveur sur un·e intervenant·e si donné.
+ * Sans lecture complète de l'agenda (S-07), le filtre est toujours l'acteur lui-même.
+ */
 export function useRendezVousPeriode(params: {
   debut: Date;
   fin: Date;
@@ -168,7 +189,9 @@ export function useRendezVousPeriode(params: {
 }) {
   const a = params.debut.getTime();
   const b = params.fin.getTime();
-  const { intervenantId, actif } = params;
+  const restreint = useFiltreAgenda();
+  const intervenantId = restreint ?? params.intervenantId;
+  const { actif } = params;
   const requete = useMemo(() => {
     if (!actif) return null;
     const bornes = [
@@ -184,8 +207,13 @@ export function useRendezVousPeriode(params: {
   return useCollection(requete);
 }
 
-/** Rendez-vous d'un dossier : individuels (`dossierId`) et ateliers collectifs où il participe. */
+/**
+ * Rendez-vous d'un dossier : individuels (`dossierId`) et ateliers collectifs où il participe.
+ * Sans lecture complète de l'agenda (S-07), les ateliers collectifs ne sont pas interrogés : la
+ * requête `participantsDossierIds` n'est pas autorisée (un seul `array-contains` par requête).
+ */
 export function useRendezVousDossier(dossierId: string, actif: boolean) {
+  const restreint = useFiltreAgenda();
   const requeteIndividuels = useMemo(
     () => (actif ? query(refs.rendezVous(), where('dossierId', '==', dossierId), orderBy('debut')) : null),
     [dossierId, actif],
@@ -193,14 +221,14 @@ export function useRendezVousDossier(dossierId: string, actif: boolean) {
   // Sans orderBy : index automatique sur le champ tableau, tri local (évite un index composite).
   const requeteCollectifs = useMemo(
     () =>
-      actif
+      actif && !restreint
         ? query(
             refs.rendezVous(),
             where('participantsDossierIds', 'array-contains', dossierId),
             limit(LIMITE_PERIODE),
           )
         : null,
-    [dossierId, actif],
+    [dossierId, actif, restreint],
   );
   const individuels = useCollection(requeteIndividuels);
   const collectifs = useCollection(requeteCollectifs);
@@ -261,15 +289,23 @@ export function useOccupations(params: { debut: Date | null; fin: Date | null; a
   return { occupations, chargement: rdv.chargement || creneaux.chargement };
 }
 
-/** Lecture ponctuelle des occupations d'une période (série de créneaux) : cache local si hors-ligne. */
-export async function chargerOccupations(debut: Date, fin: Date): Promise<Occupation[]> {
+/**
+ * Lecture ponctuelle des occupations d'une période (série de créneaux) : cache local si hors-ligne.
+ * `restreint` (S-07, `filtreAgenda`) : seuls les rendez-vous de cet uid sont lus.
+ */
+export async function chargerOccupations(
+  debut: Date,
+  fin: Date,
+  restreint: string | null,
+): Promise<Occupation[]> {
   const bornes = [
     where('debut', '>=', Timestamp.fromMillis(debut.getTime() - FENETRE_CONFLITS_MS)),
     where('debut', '<', Timestamp.fromDate(fin)),
     orderBy('debut'),
   ];
+  const filtre = restreint ? [where('intervenantIds', 'array-contains', restreint)] : [];
   const [rdv, creneaux] = await Promise.all([
-    getDocs(query(refs.rendezVous(), ...bornes)),
+    getDocs(query(refs.rendezVous(), ...filtre, ...bornes)),
     getDocs(query(refs.creneaux(), ...bornes)),
   ]);
   return [
@@ -395,14 +431,45 @@ export function modifierRendezVous(uid: string, id: string, d: DonneesRendezVous
  * Pointage : change le statut (journalisé), puis, sans bloquer :
  * - « réalisé » → `dernierContactLe` des dossiers liés, si le rôle le peut (pas l'accueil) ;
  * - « manqué » → notification `rdv_manque` au référent du dossier (sauf s'il pointe lui-même).
+ * Annulation d'un rendez-vous réservé sur un créneau (Q-21) : le créneau, s'il est encore réservé
+ * pour ce rendez-vous, est libéré dans le même lot (seule forme permise par les règles).
  */
 export function pointerRendezVous(
   rdv: RendezVousAvecId,
   statut: StatutRendezVous,
   ctx: { acteur: Acteur; peut: (c: Capacite, contexte?: ContextePermission) => boolean; fuseau: string },
 ): void {
+  const creneauId = statut === 'annule' && rdv.statut !== 'annule' ? rdv.creneauId : undefined;
+  if (creneauId) {
+    // Lecture préalable (cache si hors-ligne) : un lot qui libérerait un créneau déjà libéré serait
+    // refusé en entier, annulation comprise.
+    void getDoc(refs.creneau(creneauId))
+      .then((snap) => {
+        const c = snap.exists() ? snap.data() : null;
+        return c && c.statut === 'reserve' && c.rendezVousId === rdv.id ? c.id : null;
+      })
+      .catch(() => null)
+      .then((id) => ecrirePointage(rdv, statut, ctx, id));
+  } else {
+    ecrirePointage(rdv, statut, ctx, null);
+  }
+}
+
+function ecrirePointage(
+  rdv: RendezVousAvecId,
+  statut: StatutRendezVous,
+  ctx: { acteur: Acteur; peut: (c: Capacite, contexte?: ContextePermission) => boolean; fuseau: string },
+  creneauALiberer: string | null,
+): void {
   const lot = nouveauLot();
   modifierDocument(refs.unRendezVous(rdv.id), { statut, ...champsModification(ctx.acteur.uid) }, { lot });
+  if (creneauALiberer) {
+    modifierDocument(
+      refs.creneau(creneauALiberer),
+      { statut: 'libre', rendezVousId: deleteField(), ...champsModification(ctx.acteur.uid) },
+      { lot },
+    );
+  }
   journaliser(
     {
       action: 'modification',

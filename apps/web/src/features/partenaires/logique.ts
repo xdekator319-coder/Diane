@@ -103,14 +103,8 @@ export function filtrerPartenaires<T extends PartenaireSaisie>(
     .sort((a, b) => a.nom.localeCompare(b.nom, 'fr-CA', { sensitivity: 'base' }));
 }
 
-/** Lien `tel:` (chiffres et `+` ; un poste éventuel est composé après une pause). */
-export function lienTelephone(numero: string): string | null {
-  const [principal, ...reste] = numero.split(/(?:poste|post\.?|ext\.?|#|x)/i);
-  const chiffresPrincipaux = (principal ?? '').replace(/[^\d+]/g, '');
-  if (chiffresPrincipaux.replace(/\D/g, '').length < 7) return null;
-  const poste = reste.join('').replace(/\D/g, '');
-  return `tel:${chiffresPrincipaux}${poste ? `,${poste}` : ''}`;
-}
+/** Lien `tel:` (chiffres et `+` ; un poste éventuel est composé après une pause). Partagé : `@/lib/telephone`. */
+export { lienTelephone } from '@/lib/telephone';
 
 /** Lien `mailto:` (adresse seule, aucun sujet ni corps prérempli). */
 export function lienCourriel(courriel: string): string {

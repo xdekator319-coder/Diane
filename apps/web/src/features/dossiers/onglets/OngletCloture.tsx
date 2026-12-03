@@ -1,12 +1,19 @@
 'use client';
 
-import { LIBELLES_MOTIF_CLOTURE, LIBELLES_STATUT_DOSSIER, type DossierAvecId } from '@diane/shared';
+import {
+  enMillisecondes,
+  LIBELLES_MOTIF_CLOTURE,
+  LIBELLES_STATUT_DOSSIER,
+  type DossierAvecId,
+} from '@diane/shared';
 import { ArchiveIcon, PauseCircleIcon, PlayCircleIcon, RotateCcwIcon } from 'lucide-react';
+import { useMemo } from 'react';
 import { toast } from 'sonner';
 
 import { BadgeStatutDossier, nomMembre, useConfirmation, useMembresEquipe } from '@/components/commun';
 import { Button } from '@/components/ui/button';
 import { formaterDate, formaterDateHeure, versDateCivile } from '@/lib/dates';
+import { refs, useCollection } from '@/lib/firestore';
 
 import { Info, ListeInfos, Section } from '../fiche/composants';
 import { archiverDossier, changerStatutSuivi, rouvrirDossier } from '../fiche/donnees';
@@ -25,6 +32,16 @@ export function OngletCloture({ dossier }: { dossier: DossierAvecId }) {
   const enSuivi = dossier.statut === 'actif' || dossier.statut === 'en_attente';
   const ferme = dossier.statut === 'clos' || dossier.statut === 'archive';
   const auteurCloture = dossier.cloture ? parUid.get(dossier.cloture.par) : undefined;
+  // Clôtures antérieures archivées à chaque réouverture (Q-04) ; lecture réservée aux droits « sensible ».
+  const requeteClotures = useMemo(
+    () => (droits.lireSensible ? refs.clotures(dossier.id) : null),
+    [droits.lireSensible, dossier.id],
+  );
+  const clotures = useCollection(requeteClotures);
+  const anterieures = useMemo(
+    () => [...clotures.donnees].sort((a, b) => enMillisecondes(b.date) - enMillisecondes(a.date)),
+    [clotures.donnees],
+  );
 
   const basculerAttente = async () => {
     if (!uid) return;
@@ -59,8 +76,9 @@ export function OngletCloture({ dossier }: { dossier: DossierAvecId }) {
     if (!uid) return;
     const ok = await confirmer({
       titre: 'Rouvrir ce dossier ?',
-      description:
-        'Le dossier redevient actif. Les notes, évaluations, plans et documents sont conservés ; la clôture précédente reste tracée dans le journal.',
+      description: dossier.cloture
+        ? 'Le dossier redevient actif. Les notes, évaluations, plans et documents sont conservés ; le motif et le bilan de la clôture précédente sont archivés (section « Clôtures antérieures »).'
+        : 'Le dossier redevient actif. Les notes, évaluations, plans et documents sont conservés ; la clôture précédente reste tracée dans le journal.',
       libelleConfirmer: 'Rouvrir',
     });
     if (!ok) return;
@@ -143,6 +161,29 @@ export function OngletCloture({ dossier }: { dossier: DossierAvecId }) {
               Les informations de clôture ne sont pas disponibles.
             </p>
           )}
+        </Section>
+      )}
+
+      {anterieures.length > 0 && (
+        <Section id="clotures-anterieures" titre="Clôtures antérieures">
+          <ul className="space-y-4">
+            {anterieures.map((c) => {
+              const auteur = parUid.get(c.par);
+              return (
+                <li key={c.id}>
+                  <ListeInfos>
+                    <Info libelle="Motif">{LIBELLES_MOTIF_CLOTURE[c.motif]}</Info>
+                    <Info libelle="Clos le">{formaterDateHeure(c.date)}</Info>
+                    <Info libelle="Clos par">{auteur ? nomMembre(auteur) : 'Membre de l’équipe'}</Info>
+                    <Info libelle="Rouvert le">{formaterDateHeure(c.rouvertLe)}</Info>
+                    <Info libelle="Bilan de clôture" large>
+                      <span className="whitespace-pre-line">{c.bilan}</span>
+                    </Info>
+                  </ListeInfos>
+                </li>
+              );
+            })}
+          </ul>
         </Section>
       )}
     </div>

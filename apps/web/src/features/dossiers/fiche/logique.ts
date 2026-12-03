@@ -482,6 +482,46 @@ export function equipeApresChangementReferent(
   return res;
 }
 
+/** Une écriture élémentaire de l'équipe (un lot), traduite en `arrayUnion` / `arrayRemove`. */
+export interface EtapeEquipe {
+  /** Présent seulement quand le référent change dans ce lot. */
+  referentId?: string | null;
+  ajouts: string[];
+  retraits: string[];
+}
+
+/**
+ * Découpe un changement d'équipe en écritures élémentaires acceptées par les règles (Q-08) : jamais
+ * de tableau complet (qui écraserait une modification concurrente), au plus un ajout par lot ;
+ * ajout et retrait dans le même lot seulement pour le remplacement du référent (nouveau ajouté,
+ * ancien retiré). Ordre : changement de référent, puis un lot par ajout, puis les retraits restants.
+ */
+export function etapesEquipe(
+  avant: { equipeIds: readonly string[]; referentId: string | null },
+  apres: { equipeIds: readonly string[]; referentId: string | null },
+): EtapeEquipe[] {
+  const ajouts = apres.equipeIds.filter((u) => !avant.equipeIds.includes(u));
+  const retraits = avant.equipeIds.filter((u) => !apres.equipeIds.includes(u));
+  const etapes: EtapeEquipe[] = [];
+  if (apres.referentId !== avant.referentId) {
+    const nouveau = apres.referentId;
+    const etape: EtapeEquipe = { referentId: nouveau, ajouts: [], retraits: [] };
+    if (nouveau && ajouts.includes(nouveau)) {
+      etape.ajouts.push(nouveau);
+      ajouts.splice(ajouts.indexOf(nouveau), 1);
+    }
+    const ancien = avant.referentId;
+    if (ancien && retraits.includes(ancien)) {
+      etape.retraits.push(ancien);
+      retraits.splice(retraits.indexOf(ancien), 1);
+    }
+    etapes.push(etape);
+  }
+  for (const u of ajouts) etapes.push({ ajouts: [u], retraits: [] });
+  if (retraits.length > 0) etapes.push({ ajouts: [], retraits });
+  return etapes;
+}
+
 // ---------------------------------------------------------------------------
 // Clôture et conservation
 // ---------------------------------------------------------------------------

@@ -145,7 +145,12 @@ describe('GET /api/ari/statut', () => {
   });
 
   it('superadmin : fournisseurs disponibles et repli signalés, même Ari coupée', async () => {
-    sim.poser('config/ari', { ...DEFAUT_CONFIG_ARI, actif: false, fournisseur: 'gemini' });
+    sim.poser('config/ari', {
+      ...DEFAUT_CONFIG_ARI,
+      actif: false,
+      fournisseur: 'gemini',
+      fournisseurExterneAccepte: true,
+    });
     const r = await statut('sa1');
     expect(r.json).toMatchObject({
       disponible: false,
@@ -355,12 +360,19 @@ describe('POST /api/ari/conversation — flux et garde-fous', () => {
   });
 
   it('repli : fournisseur configuré sans clé → workers-ai', async () => {
-    configAri({ fournisseur: 'anthropic', modele: 'claude-sonnet-5-5' });
+    configAri({ fournisseur: 'anthropic', modele: 'claude-sonnet-5-5', fournisseurExterneAccepte: true });
     await converser('int1', corpsIntervenant());
     expect(recues[0]).toMatchObject({ id: 'workers-ai', modele: undefined });
     env = await sim.env({ ANTHROPIC_API_KEY: 'cle-fictive' });
     await converser('int1', corpsIntervenant());
     expect(recues[1]).toMatchObject({ id: 'anthropic', modele: 'claude-sonnet-5-5' });
+  });
+
+  it('S-11 : clé présente mais fournisseur externe non accepté → workers-ai', async () => {
+    configAri({ fournisseur: 'anthropic', modele: 'claude-sonnet-5-5' });
+    env = await sim.env({ ANTHROPIC_API_KEY: 'cle-fictive' });
+    await converser('int1', corpsIntervenant());
+    expect(recues[0]).toMatchObject({ id: 'workers-ai' });
   });
 
   it('erreur du fournisseur → événement neutre, sans détail', async () => {

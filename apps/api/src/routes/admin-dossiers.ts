@@ -1,8 +1,9 @@
 /**
- * DELETE /api/admin/dossiers/:id          superadmin — effacement définitif (Firestore + R2), par lots
- * GET    /api/admin/dossiers/:id/export   superadmin ou équipe du dossier — export complet JSON (droit d'accès)
+ * DELETE /api/admin/dossiers/:id          superadmin — effacement définitif (Firestore + R2 + comptes), par lots
+ * GET    /api/admin/dossiers/:id/export   superadmin, ou personnel de l'équipe qui pilote le suivi — export JSON
  */
 import {
+  estPersonnel,
   parametresDossierSchema,
   peut,
   requeteEffacerDossierSchema,
@@ -13,7 +14,7 @@ import {
 } from '@diane/shared';
 import { Hono } from 'hono';
 
-import type { AppEnv } from '../env';
+import type { AppEnv, Env } from '../env';
 import type { ActeurApi } from '../lib/acteur';
 import { ecritureAudit } from '../lib/audit';
 import { authentifier, exigerRole } from '../lib/auth';
@@ -24,7 +25,15 @@ import {
   type SousCollectionDossier,
 } from '../lib/dossiers';
 import { ErreurHttp } from '../lib/erreurs';
-import { retirerDuTableau, SUPPRIMER, versJson, type DocFs, type Ecriture } from '../lib/firestore';
+import {
+  retirerDuTableau,
+  SUPPRIMER,
+  versJson,
+  type DocFs,
+  type Ecriture,
+  type Firestore,
+} from '../lib/firestore';
+import { ErreurIdentite } from '../lib/identite';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { lireJson, lireParametres } from '../lib/validation';
 
@@ -41,15 +50,76 @@ routesAdminDossiers.delete('/:id', exigerRole('superadmin'), async (c) => {
   const acteur = c.var.acteur;
   const fs = firestoreServeur(c.env);
 
-  const doc = await fs.lire(`dossiers/${id}`);
+  // Un pré-dossier fusionné dans ce dossier (`fusionneVers`) contient encore l'identité déclarée : il est
+  // effacé d'abord, par le même mécanisme (S-13). Lu avec le dossier : une seule sous-requête de plus.
+  const [doc, fusionnes] = await Promise.all([
+    fs.lire(`dossiers/${id}`),
+    fs.requete({
+      collection: 'dossiers',
+      filtres: [['fusionneVers', '==', id]],
+      champs: ['__name__'],
+      limite: 1,
+    }),
+  ]);
   if (!doc) throw new ErreurHttp('introuvable', 'Dossier introuvable.');
-  const dossier = dossierDepuisDoc(doc);
-  if (corps.confirmationNumero.trim().toUpperCase() !== dossier.numero.toUpperCase()) {
+  const principal = dossierDepuisDoc(doc);
+  if (corps.confirmationNumero.trim().toUpperCase() !== principal.numero.toUpperCase()) {
     throw new ErreurHttp('requete_invalide', 'Le numéro de confirmation ne correspond pas au dossier.');
   }
+  const pre = fusionnes[0] ? await fs.lire(fusionnes[0].chemin) : null;
+  const dossier = pre ? dossierDepuisDoc(pre) : principal;
+  const cible = dossier.id;
+  const bilan = await effacerUnDossier(c.env, fs, dossier);
+  const termine = !pre && bilan.termine;
 
-  // 1. Inventaire (requêtes en parallèle, projection minimale).
+  // Journal : catégorie fermée, sans le motif libre (il peut contenir des données personnelles) ni
+  // l'identité ; seuls subsistent l'identifiant, l'acteur, la date et les volumes (S-13).
+  await fs.ecrireLot([
+    ecritureAudit({
+      acteur,
+      action: 'effacement',
+      cible: { type: 'dossier', id },
+      details: `${termine ? 'Effacement définitif terminé' : 'Effacement définitif en cours'}${
+        pre ? ` (pré-dossier fusionné ${cible})` : ''
+      } : ${bilan.documentsSupprimes} document(s), ${bilan.fichiersSupprimes} fichier(s), ${
+        bilan.comptesSupprimes
+      } compte(s) du portail. Motif consigné hors journal.`,
+    }),
+  ]);
+
+  return c.json(
+    reponseEffacerDossierSchema.parse({
+      ok: true,
+      documentsSupprimes: bilan.documentsSupprimes,
+      fichiersSupprimes: bilan.fichiersSupprimes,
+      termine,
+    }),
+  );
+});
+
+/**
+ * Efface un dossier par lots, de façon idempotente (S-13 / Q-36) : rappeler jusqu'à `termine`.
+ * Aucune borne silencieuse : toute requête d'inventaire qui atteint sa limite rend `termine: false`.
+ *
+ * Effacé : sous-collections, fichiers R2, rendez-vous du dossier (créneaux libérés), participation aux
+ * rendez-vous de groupe, tâches, notifications, comptes du portail (Auth + profil), document du dossier.
+ * Conservé : le journal d'audit (identifiants, acteurs, dates, volumes ; aucune identité ni motif libre) et
+ * le journal des courriels (adresses masquées).
+ */
+async function effacerUnDossier(
+  env: Env,
+  fs: Firestore,
+  dossier: ReturnType<typeof dossierDepuisDoc>,
+): Promise<{
+  termine: boolean;
+  documentsSupprimes: number;
+  fichiersSupprimes: number;
+  comptesSupprimes: number;
+}> {
+  const id = dossier.id;
   const limite = MAX_SUPPRESSIONS_PAR_APPEL + 1;
+  const LIMITE_PARTICIPANT = 200;
+  const LIMITE_COMPTES = 20;
   const [sous, rdvLies, rdvParticipant, taches, notifications, comptes] = await Promise.all([
     Promise.all(
       SOUS_COLLECTIONS_DOSSIER.map((col) =>
@@ -66,7 +136,7 @@ routesAdminDossiers.delete('/:id', exigerRole('superadmin'), async (c) => {
       collection: 'rendezVous',
       filtres: [['participantsDossierIds', 'array-contains', id]],
       champs: ['__name__'],
-      limite: 200,
+      limite: LIMITE_PARTICIPANT,
     }),
     fs.requete({ collection: 'taches', filtres: [['dossierId', '==', id]], champs: ['__name__'], limite }),
     fs.requete({
@@ -78,32 +148,42 @@ routesAdminDossiers.delete('/:id', exigerRole('superadmin'), async (c) => {
     fs.requete({
       collection: 'utilisateurs',
       filtres: [['dossierId', '==', id]],
-      champs: ['__name__'],
-      limite: 20,
+      champs: ['role'],
+      limite: LIMITE_COMPTES,
     }),
   ]);
 
-  // 2. Fichiers R2 (les liaisons Cloudflare ne comptent pas dans les 50 sous-requêtes externes).
-  const prefixe = `dossiers/${id}/`;
-  let fichiersSupprimes = 0;
-  const liste = await c.env.DOCUMENTS.list({ prefix: prefixe, limit: 1000 });
-  if (liste.objects.length > 0) {
-    await c.env.DOCUMENTS.delete(liste.objects.map((o) => o.key));
-    fichiersSupprimes = liste.objects.length;
+  // 1. Comptes du portail : supprimés d'Authentication AVANT toute dissociation (un échec laisse le lien
+  //    en place, l'appel suivant reprend). Jamais un compte du personnel.
+  const uids = new Set<string>(comptes.filter((u) => u.donnees.role === 'beneficiaire').map((u) => u.id));
+  if (dossier.beneficiaireUid) uids.add(dossier.beneficiaireUid);
+  const profils = uids.size > 0 ? await fs.lireLot([...uids].map((u) => `utilisateurs/${u}`)) : new Map();
+  const beneficiaires = [...uids].filter((u) => {
+    const p = profils.get(`utilisateurs/${u}`) as DocFs | null | undefined;
+    return !p || p.donnees.role === 'beneficiaire';
+  });
+  const idt = identiteServeur(env);
+  const resultats = await Promise.allSettled(
+    beneficiaires.map((u) =>
+      idt.supprimer(u).catch((e: unknown) => {
+        if (e instanceof ErreurIdentite && e.code.startsWith('USER_NOT_FOUND')) return;
+        throw e;
+      }),
+    ),
+  );
+  if (resultats.some((r) => r.status === 'rejected')) {
+    throw new ErreurHttp('service_indisponible', 'Un compte du portail n’a pas pu être supprimé. Réessayez.');
   }
-  const r2Reste = liste.truncated;
 
-  // 3. Écritures : liaisons à défaire d'abord, puis suppressions.
+  // 2. Fichiers R2 (liaison Cloudflare : hors des 50 sous-requêtes externes).
+  const liste = await env.DOCUMENTS.list({ prefix: `dossiers/${id}/`, limit: 1000 });
+  if (liste.objects.length > 0) await env.DOCUMENTS.delete(liste.objects.map((o) => o.key));
+  const fichiersSupprimes = liste.objects.length;
+
+  // 3. Écritures : liaisons à défaire, puis suppressions.
   const ecritures: Ecriture[] = [];
-  const uidsBeneficiaires = new Set<string>(comptes.map((u) => u.id));
-  if (dossier.beneficiaireUid) uidsBeneficiaires.add(dossier.beneficiaireUid);
-  for (const uid of uidsBeneficiaires) {
-    // Dissociation et désactivation du compte bénéficiaire (le compte n'est pas supprimé : trace d'accès).
-    ecritures.push({
-      type: 'modifier',
-      chemin: `utilisateurs/${uid}`,
-      champs: { actif: false, dossierId: SUPPRIMER },
-    });
+  for (const u of beneficiaires) {
+    if (profils.get(`utilisateurs/${u}`)) ecritures.push({ type: 'supprimer', chemin: `utilisateurs/${u}` });
   }
   for (const r of rdvLies) {
     const creneauId = r.donnees.creneauId;
@@ -126,44 +206,28 @@ routesAdminDossiers.delete('/:id', exigerRole('superadmin'), async (c) => {
   const aSupprimer: DocFs[] = [...sous.flat(), ...rdvLies, ...taches, ...notifications];
   for (const d of aSupprimer) ecritures.push({ type: 'supprimer', chemin: d.chemin });
 
-  const budget = MAX_SUPPRESSIONS_PAR_APPEL;
-  const termine = ecritures.length <= budget && !r2Reste;
-  const lot = ecritures.slice(0, budget);
+  const borneAtteinte =
+    sous.some((l) => l.length >= limite) ||
+    [rdvLies, taches, notifications].some((l) => l.length >= limite) ||
+    rdvParticipant.length >= LIMITE_PARTICIPANT ||
+    comptes.length >= LIMITE_COMPTES;
+  const termine = ecritures.length <= MAX_SUPPRESSIONS_PAR_APPEL && !liste.truncated && !borneAtteinte;
+  const lot = ecritures.slice(0, MAX_SUPPRESSIONS_PAR_APPEL);
   let documentsSupprimes = 0;
   for (let i = 0; i < lot.length; i += 500) {
     const tranche = lot.slice(i, i + 500);
-    const { reussies } = await fs.ecrireLotNonAtomique(tranche);
+    const { reussies, echecs } = await fs.ecrireLotNonAtomique(tranche);
     documentsSupprimes += Math.min(reussies, tranche.filter((e) => e.type === 'supprimer').length);
+    if (echecs > 0) return { termine: false, documentsSupprimes, fichiersSupprimes, comptesSupprimes: 0 };
   }
 
-  // 4. Comptes d'authentification des bénéficiaires : désactivés et sessions révoquées.
-  if (uidsBeneficiaires.size > 0) {
-    const idt = identiteServeur(c.env);
-    await Promise.all(
-      [...uidsBeneficiaires].slice(0, 5).map((uid) => idt.desactiver(uid, true).catch(() => undefined)),
-    );
-  }
-
-  // 5. Le document du dossier est supprimé en dernier (permet la reprise tant qu'il reste des éléments).
-  const final: Ecriture[] = [];
+  // 4. Le document du dossier en dernier (la reprise reste possible tant qu'il reste des éléments).
   if (termine) {
-    final.push({ type: 'supprimer', chemin: `dossiers/${id}` });
+    await fs.ecrireLot([{ type: 'supprimer', chemin: `dossiers/${id}` }]);
     documentsSupprimes += 1;
   }
-  final.push(
-    ecritureAudit({
-      acteur,
-      action: 'effacement',
-      cible: { type: 'dossier', id },
-      details: `${termine ? 'Effacement définitif terminé' : 'Effacement définitif en cours'} : ${documentsSupprimes} document(s), ${fichiersSupprimes} fichier(s). Motif : ${corps.motif}`,
-    }),
-  );
-  await fs.ecrireLot(final);
-
-  return c.json(
-    reponseEffacerDossierSchema.parse({ ok: true, documentsSupprimes, fichiersSupprimes, termine }),
-  );
-});
+  return { termine, documentsSupprimes, fichiersSupprimes, comptesSupprimes: beneficiaires.length };
+}
 
 /** Capacité de lecture requise pour chaque sous-collection exportée (hors notes et documents, filtrés au cas par cas). */
 const CAPACITE_EXPORT: Record<Exclude<SousCollectionDossier, 'notes' | 'documents' | 'interne'>, Capacite> = {
@@ -210,11 +274,21 @@ routesAdminDossiers.get('/:id/export', async (c) => {
   const doc = await fs.lire(`dossiers/${id}`);
   if (!doc) throw new ErreurHttp('introuvable', 'Dossier introuvable.');
   const dossier = dossierDepuisDoc(doc);
-  if (acteur.role !== 'superadmin' && !dossier.equipeIds.includes(acteur.uid)) {
+  const ctx = contexteDossier(dossier, { securite: c.var.configSecurite });
+  // S-03 : appartenance à l'équipe ET capacités (personnel qui pilote le suivi) ; un bénévole ou un compte
+  // tiers ajouté à `equipeIds` n'obtient rien.
+  if (
+    acteur.role !== 'superadmin' &&
+    !(
+      estPersonnel(acteur.role) &&
+      dossier.equipeIds.includes(acteur.uid) &&
+      peut(acteur, 'dossier.lireBase', ctx) &&
+      peut(acteur, 'dossier.piloter', { ...ctx, pilotage: 'statut' })
+    )
+  ) {
     // Même réponse qu'un dossier inexistant : ne révèle pas l'existence du dossier.
     throw new ErreurHttp('introuvable', 'Dossier introuvable.');
   }
-  const ctx = contexteDossier(dossier, { securite: c.var.configSecurite });
 
   const [sous, rdv] = await Promise.all([
     Promise.all(
@@ -248,10 +322,20 @@ routesAdminDossiers.get('/:id/export', async (c) => {
       }
     }
   });
-  sousCollections.rendezVous = rdv.map((d) => ({
-    id: d.id,
-    ...(versJson(d.donnees) as Record<string, unknown>),
-  }));
+  // S-03 : rendez-vous filtrés par le droit de lecture de l'agenda.
+  sousCollections.rendezVous = rdv
+    .filter((d) =>
+      peut(acteur, 'agenda.lire', {
+        ...ctx,
+        rendezVous: {
+          beneficiaireUid: typeof d.donnees.beneficiaireUid === 'string' ? d.donnees.beneficiaireUid : null,
+        },
+      } as ContextePermission),
+    )
+    .map((d) => ({
+      id: d.id,
+      ...(versJson(d.donnees) as Record<string, unknown>),
+    }));
 
   await fs.ecrireLot([
     ecritureAudit({

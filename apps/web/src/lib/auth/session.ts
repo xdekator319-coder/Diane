@@ -25,9 +25,10 @@ import { useSyncExternalStore } from 'react';
 import { appelApi } from '@/lib/api';
 import { definirActeurJournal } from '@/lib/audit';
 import { codeErreur } from '@/lib/auth/erreurs';
-import { CHEMINS, lienConnexion, type MotifConnexion } from '@/lib/auth/redirections';
+import { CHEMINS, lienConnexion, planVerrouillage, type MotifConnexion } from '@/lib/auth/redirections';
 import { obtenirAuth, obtenirFirestore, oublierFirestore } from '@/lib/firebase';
-import { purgerFileTeleversement } from '@/lib/hors-ligne/file-televersement';
+import { aDesEcrituresEnAttente } from '@/lib/hors-ligne/ecritures';
+import { compterFileTeleversement, purgerFileTeleversement } from '@/lib/hors-ligne/file-televersement';
 import { oublierDossiersHorsLigne } from '@/lib/hors-ligne/prechargement';
 
 // ---------------------------------------------------------------------------
@@ -203,8 +204,11 @@ export async function finaliserInscriptionTotp(
 }
 
 /** Renvoie le courriel de vérification de l'adresse (préalable à l'inscription du 2FA). */
-export async function envoyerVerificationCourriel(utilisateur: User): Promise<void> {
-  await sendEmailVerification(utilisateur, { url: `${window.location.origin}${CHEMINS.activer2fa}` });
+export async function envoyerVerificationCourriel(
+  utilisateur: User,
+  retour: string = CHEMINS.activer2fa,
+): Promise<void> {
+  await sendEmailVerification(utilisateur, { url: `${window.location.origin}${retour}` });
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +240,33 @@ export function ecouterDeconnexionAutresOnglets(): () => void {
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function diffuserDeconnexion(): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const canal = new BroadcastChannel(CANAL_SESSION);
+  canal.postMessage('deconnexion');
+  canal.close();
+}
+
+/** Arrête Firestore puis supprime son cache IndexedDB (les autres onglets le libèrent après le message). */
+async function purgerCacheFirestore(): Promise<void> {
+  const db = obtenirFirestore();
+  try {
+    await terminate(db);
+  } catch {
+    /* déjà terminé */
+  }
+  oublierFirestore();
+  for (let essai = 0; essai < 3; essai++) {
+    try {
+      await clearIndexedDbPersistence(db);
+      break;
+    } catch (e) {
+      if (essai === 2) console.error('[session] Purge du cache Firestore impossible', e);
+      await pause(500 * (essai + 1));
+    }
+  }
+}
+
 /**
  * Déconnexion.
  * - `purger` (défaut) : arrêt de Firestore et suppression du cache local (`clearIndexedDbPersistence`),
@@ -254,30 +285,50 @@ export async function deconnecter(options: { purger?: boolean; motif?: MotifConn
     /* session déjà fermée */
   }
   if (purger) {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const canal = new BroadcastChannel(CANAL_SESSION);
-      canal.postMessage('deconnexion');
-      canal.close();
-    }
-    const db = obtenirFirestore();
-    try {
-      await terminate(db);
-    } catch {
-      /* déjà terminé */
-    }
-    oublierFirestore();
-    // Les autres onglets libèrent le cache après le message : quelques tentatives espacées.
-    for (let essai = 0; essai < 3; essai++) {
-      try {
-        await clearIndexedDbPersistence(db);
-        break;
-      } catch (e) {
-        if (essai === 2) console.error('[session] Purge du cache Firestore impossible', e);
-        await pause(500 * (essai + 1));
-      }
-    }
+    diffuserDeconnexion();
+    await purgerCacheFirestore();
     await purgerFileTeleversement().catch(() => undefined);
     oublierDossiersHorsLigne();
   }
   window.location.replace(lienConnexion(undefined, options.motif ?? (purger ? 'deconnexion' : undefined)));
+}
+
+/**
+ * Verrouillage pour inactivité (S-14), en ligne comme hors ligne. L'appelant a déjà masqué l'interface.
+ * 1. En ligne, laisse jusqu'à 10 s aux écritures en file pour se synchroniser (le jeton est encore valide).
+ * 2. Ferme la session (tous les onglets) et arrête Firestore.
+ * 3. Purge le cache Firestore, la liste des dossiers hors ligne et la file de téléversement, SAUF ce qui
+ *    contient des saisies non synchronisées (voir `planVerrouillage`) : celles-ci partiront à la prochaine
+ *    connexion de la même personne. Limite : ce cache conservé reste lisible sur le disque (non chiffré).
+ * 4. Recharge la page sur `/connexion/` : plus rien n'est en mémoire ni affiché.
+ */
+export async function verrouillerSession(): Promise<void> {
+  const enLigne = typeof navigator === 'undefined' || navigator.onLine;
+  const ecrituresEnAttente = await aDesEcrituresEnAttente(enLigne ? 10_000 : 500);
+  const plan = planVerrouillage({
+    ecrituresEnAttente,
+    // En cas d'échec de lecture : prudence, la file (chiffrée) est conservée.
+    fileNonVide: (await compterFileTeleversement().catch(() => 1)) > 0,
+  });
+  definirActeurJournal(null);
+  definirResolveur(null);
+  try {
+    await signOut(obtenirAuth());
+  } catch {
+    /* session déjà fermée */
+  }
+  diffuserDeconnexion();
+  if (plan.purgerCache) {
+    await purgerCacheFirestore();
+    oublierDossiersHorsLigne();
+  } else {
+    try {
+      await terminate(obtenirFirestore());
+    } catch {
+      /* déjà terminé */
+    }
+    oublierFirestore();
+  }
+  if (plan.purgerFile) await purgerFileTeleversement().catch(() => undefined);
+  window.location.replace(lienConnexion(undefined, 'inactivite'));
 }

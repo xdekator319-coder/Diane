@@ -86,23 +86,26 @@ export function refuserPreDossier(
 /**
  * Fusion d'un pré-dossier avec un dossier existant (`POST /api/portail/fusion`, journalisée par l'API).
  * L'API déplace les pièces par lots : tant qu'elle répond `termine: false`, on la rappelle avec le même corps.
- * Retourne le nombre total de pièces déplacées.
+ * `identiteVerifieeEnPersonne` : l'identité a été contrôlée en personne ; sinon le compte n'est rattaché que si
+ * son adresse vérifiée correspond à celle du dossier (S-01).
+ * Retourne le nombre total de pièces déplacées et si le compte du portail a été rattaché.
  * @throws {ErreurApi}
  */
 export async function fusionnerPreDossier(
   preDossierId: string,
   dossierCibleId: string,
   surProgression?: (piecesDeplacees: number) => void,
-): Promise<number> {
+  identiteVerifieeEnPersonne = false,
+): Promise<{ pieces: number; compteRattache: boolean }> {
   let total = 0;
   for (let appel = 0; appel < MAX_APPELS_FUSION; appel++) {
     const r = await appelApi('POST', '/portail/fusion', {
-      corps: { preDossierId, dossierCibleId },
+      corps: { preDossierId, dossierCibleId, identiteVerifieeEnPersonne },
       schema: reponseFusionPreDossierSchema,
     });
     total += r.documentsDeplaces;
     surProgression?.(total);
-    if (r.termine) return total;
+    if (r.termine) return { pieces: total, compteRattache: r.compteRattache !== false };
   }
   throw new ErreurApi(
     'service_indisponible',

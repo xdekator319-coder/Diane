@@ -47,6 +47,9 @@ function FormField<
 
 type FormItemContextValue = {
   id: string;
+  /** Présence effective d'un libellé et d'une description (évite les références ARIA vers des éléments absents). */
+  presents: { libelle: boolean; description: boolean };
+  signaler: (cle: 'libelle' | 'description', present: boolean) => void;
 };
 
 const FormItemContext = React.createContext<FormItemContextValue | null>(null);
@@ -65,12 +68,15 @@ function useFormField() {
   }
 
   const fieldState = getFieldState(fieldContext.name, formState);
-  const { id } = itemContext;
+  const { id, presents, signaler } = itemContext;
 
   return {
     id,
+    presents,
+    signaler,
     name: fieldContext.name,
     formItemId: `${id}-form-item`,
+    formLabelId: `${id}-form-item-libelle`,
     formDescriptionId: `${id}-form-item-description`,
     formMessageId: `${id}-form-item-message`,
     ...fieldState,
@@ -79,22 +85,32 @@ function useFormField() {
 
 function FormItem({ className, ...props }: React.ComponentProps<'div'>) {
   const id = React.useId();
+  const [presents, setPresents] = React.useState({ libelle: false, description: false });
+  const signaler = React.useCallback((cle: 'libelle' | 'description', present: boolean) => {
+    setPresents((p) => (p[cle] === present ? p : { ...p, [cle]: present }));
+  }, []);
+  const valeur = React.useMemo(() => ({ id, presents, signaler }), [id, presents, signaler]);
 
   return (
-    <FormItemContext.Provider value={{ id }}>
+    <FormItemContext.Provider value={valeur}>
       <div data-slot="form-item" className={cn('grid gap-2', className)} {...props} />
     </FormItemContext.Provider>
   );
 }
 
 function FormLabel({ className, ...props }: React.ComponentProps<typeof Label>) {
-  const { error, formItemId } = useFormField();
+  const { error, formItemId, formLabelId, signaler } = useFormField();
+  React.useEffect(() => {
+    signaler('libelle', true);
+    return () => signaler('libelle', false);
+  }, [signaler]);
 
   return (
     <Label
       data-slot="form-label"
       data-error={!!error}
       className={cn('data-[error=true]:text-destructive', className)}
+      id={formLabelId}
       htmlFor={formItemId}
       {...props}
     />
@@ -102,13 +118,20 @@ function FormLabel({ className, ...props }: React.ComponentProps<typeof Label>) 
 }
 
 function FormControl({ ...props }: React.ComponentProps<typeof Slot.Root>) {
-  const { error, formItemId, formDescriptionId, formMessageId } = useFormField();
+  const { error, formItemId, formLabelId, formDescriptionId, formMessageId, presents } = useFormField();
+  // `<label for>` ne nomme pas une `div` (groupe radio, bascules) : `aria-labelledby` nomme tout contrôle (WCAG 1.3.1, 4.1.2).
+  const libelle = presents.libelle && !props['aria-label'] ? formLabelId : undefined;
+  const decrit =
+    [presents.description ? formDescriptionId : null, error?.message ? formMessageId : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   return (
     <Slot.Root
       data-slot="form-control"
       id={formItemId}
-      aria-describedby={!error ? formDescriptionId : `${formDescriptionId} ${formMessageId}`}
+      aria-labelledby={libelle}
+      aria-describedby={decrit}
       aria-invalid={!!error}
       {...props}
     />
@@ -116,7 +139,11 @@ function FormControl({ ...props }: React.ComponentProps<typeof Slot.Root>) {
 }
 
 function FormDescription({ className, ...props }: React.ComponentProps<'p'>) {
-  const { formDescriptionId } = useFormField();
+  const { formDescriptionId, signaler } = useFormField();
+  React.useEffect(() => {
+    signaler('description', true);
+    return () => signaler('description', false);
+  }, [signaler]);
 
   return (
     <p

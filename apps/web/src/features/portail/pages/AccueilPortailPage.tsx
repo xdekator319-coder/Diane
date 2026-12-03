@@ -10,7 +10,7 @@ import {
   UserRoundIcon,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
 import { Chargement, EnTetePage } from '@/components/commun';
 import { useMessagesNonLus } from '@/features/messagerie';
@@ -23,6 +23,7 @@ import { CarteAccueil } from '../composants/CarteAccueil';
 import { CoordonneesOrganisme } from '../composants/CoordonneesOrganisme';
 import { RessourcesUrgence } from '../composants/RessourcesUrgence';
 import { SuitePreDemande } from '../composants/SuitePreDemande';
+import { VerificationCourriel } from '../composants/VerificationCourriel';
 import { useDocumentsPortail, usePlanPartage, usePortail, useReferent, useRendezVousPortail } from '../hooks';
 import { classerPieces } from '../logique/documents';
 import { lireBrouillon, useSuitePreDemande } from '../logique/memoire';
@@ -46,6 +47,7 @@ export default function AccueilPortailPage() {
         description="Retrouvez ici vos rendez-vous, vos démarches et vos échanges avec notre équipe."
       />
       <div className="space-y-6">
+        <VerificationCourriel />
         {uid && suite && <SuitePreDemande uid={uid} suite={suite} priseRdvActive={modules.priseRdv.actif} />}
 
         {!dossierId ? (
@@ -147,7 +149,8 @@ function TableauDeBord({
   const referent = useReferent(referentId);
   const rdv = useRendezVousPortail(uid);
   const plan = usePlanPartage(dossierId, modules.planPartage.actif);
-  const documents = useDocumentsPortail(modules.depotPieces.actif ? dossierId : null);
+  // Lecture des pièces partagées indépendante du module de dépôt (Q-27) : lire ≠ déposer.
+  const documents = useDocumentsPortail(dossierId);
   const nonLus = useMessagesNonLus(modules.messagerie.actif ? dossierId : null, uid);
 
   const prochain = useMemo(() => prochainRendezVous(rdv.donnees, maintenant), [rdv.donnees, maintenant]);
@@ -197,6 +200,8 @@ function TableauDeBord({
         >
           {rdv.chargement ? (
             <Chargement variante="lignes" lignes={1} />
+          ) : rdv.erreur ? (
+            <ErreurLecture>Vos rendez-vous n’ont pas pu être affichés.</ErreurLecture>
           ) : prochain ? (
             <p>
               <strong className="first-letter:uppercase">{formaterDate(versDate(prochain.debut))}</strong>
@@ -214,8 +219,10 @@ function TableauDeBord({
             lien="/portail/plan/"
             libelleLien="Voir mon plan"
           >
-            {plan.etapes.chargement ? (
+            {plan.etapes.chargement || plan.objectifs.chargement ? (
               <Chargement variante="lignes" lignes={1} />
+            ) : plan.etapes.erreur || plan.objectifs.erreur ? (
+              <ErreurLecture>Votre plan n’a pas pu être affiché.</ErreurLecture>
             ) : aFaire.length === 0 ? (
               <p className="text-muted-foreground">Rien à faire de votre côté pour le moment.</p>
             ) : (
@@ -245,30 +252,30 @@ function TableauDeBord({
           </CarteAccueil>
         )}
 
-        {modules.depotPieces.actif && (
-          <CarteAccueil
-            icone={FileTextIcon}
-            titre="Documents demandés"
-            lien="/portail/documents/"
-            libelleLien="Mes documents"
-          >
-            {documents.chargement ? (
-              <Chargement variante="lignes" lignes={1} />
-            ) : aFournir + aRefaire === 0 ? (
-              <p className="text-muted-foreground">Aucun document à fournir pour le moment.</p>
-            ) : (
-              <p>
-                {aFournir > 0 && (
-                  <strong>{pluriel(aFournir, 'document à fournir', 'documents à fournir')}</strong>
-                )}
-                {aFournir > 0 && aRefaire > 0 && <br />}
-                {aRefaire > 0 && (
-                  <strong>{pluriel(aRefaire, 'document à refaire', 'documents à refaire')}</strong>
-                )}
-              </p>
-            )}
-          </CarteAccueil>
-        )}
+        <CarteAccueil
+          icone={FileTextIcon}
+          titre="Documents demandés"
+          lien="/portail/documents/"
+          libelleLien="Mes documents"
+        >
+          {documents.chargement ? (
+            <Chargement variante="lignes" lignes={1} />
+          ) : documents.erreur ? (
+            <ErreurLecture>Vos documents n’ont pas pu être affichés.</ErreurLecture>
+          ) : aFournir + aRefaire === 0 ? (
+            <p className="text-muted-foreground">Aucun document à fournir pour le moment.</p>
+          ) : (
+            <p>
+              {aFournir > 0 && (
+                <strong>{pluriel(aFournir, 'document à fournir', 'documents à fournir')}</strong>
+              )}
+              {aFournir > 0 && aRefaire > 0 && <br />}
+              {aRefaire > 0 && (
+                <strong>{pluriel(aRefaire, 'document à refaire', 'documents à refaire')}</strong>
+              )}
+            </p>
+          )}
+        </CarteAccueil>
 
         {modules.messagerie.actif && (
           <CarteAccueil
@@ -288,5 +295,14 @@ function TableauDeBord({
         )}
       </div>
     </div>
+  );
+}
+
+/** Échec de lecture : jamais présenté comme une liste vide (Q-32). */
+function ErreurLecture({ children }: { children: ReactNode }) {
+  return (
+    <p className="text-destructive" role="status">
+      {children} Vérifiez votre connexion, puis rechargez la page.
+    </p>
   );
 }

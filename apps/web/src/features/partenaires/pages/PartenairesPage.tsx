@@ -187,7 +187,7 @@ export default function PartenairesPage() {
                     <button
                       type="button"
                       onClick={() => setIdOuvert(p.id)}
-                      className="bg-card hover:bg-muted/50 focus-visible:ring-ring/50 flex h-full w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none focus-visible:ring-3"
+                      className="bg-card hover:bg-muted/50 focus-visible:ring-ring flex h-full w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none focus-visible:ring-3"
                     >
                       <span className="flex flex-wrap items-center gap-1.5">
                         {!p.actif && <Badge variant="destructive">Désactivé</Badge>}

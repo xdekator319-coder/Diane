@@ -60,7 +60,7 @@ export function OngletOrientations({ dossier, actionsFicheLiaison }: OngletOrien
               <button
                 type="button"
                 onClick={() => setIdOuvert(o.id)}
-                className="bg-card hover:bg-muted/50 focus-visible:ring-ring/50 flex h-full w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none focus-visible:ring-3"
+                className="bg-card hover:bg-muted/50 focus-visible:ring-ring flex h-full w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none focus-visible:ring-3"
               >
                 <span className="flex flex-wrap items-center gap-2">
                   <BadgeStatutOrientation statut={o.statut} />

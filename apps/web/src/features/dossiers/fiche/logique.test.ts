@@ -8,6 +8,7 @@ import {
   dossierFige,
   equipeApresChangementReferent,
   estLaPlusRecente,
+  etapesEquipe,
   evolutionIndicateur,
   joursAvant,
   MAX_JETONS_RECHERCHE,
@@ -310,6 +311,37 @@ describe('équipe', () => {
     expect(equipeApresChangementReferent(['a', 'b'], 'a', 'c', false)).toEqual(['a', 'b', 'c']);
     expect(equipeApresChangementReferent(['a', 'b'], 'a', 'b', true)).toEqual(['b']);
     expect(equipeApresChangementReferent([], null, 'c', true)).toEqual(['c']);
+  });
+
+  it('découpe en écritures élémentaires (Q-08)', () => {
+    // Remplacement du référent (ancien retiré) dans un seul lot.
+    expect(
+      etapesEquipe({ equipeIds: ['a', 'b'], referentId: 'a' }, { equipeIds: ['b', 'c'], referentId: 'c' }),
+    ).toEqual([{ referentId: 'c', ajouts: ['c'], retraits: ['a'] }]);
+    // Plusieurs ajouts : un lot chacun ; retraits regroupés à la fin.
+    expect(
+      etapesEquipe(
+        { equipeIds: ['a', 'b'], referentId: 'a' },
+        { equipeIds: ['a', 'c', 'd'], referentId: 'a' },
+      ),
+    ).toEqual([
+      { ajouts: ['c'], retraits: [] },
+      { ajouts: ['d'], retraits: [] },
+      { ajouts: [], retraits: ['b'] },
+    ]);
+    // Référent choisi dans l'équipe, autre ajout : le changement de référent passe seul d'abord.
+    expect(
+      etapesEquipe(
+        { equipeIds: ['a', 'b'], referentId: null },
+        { equipeIds: ['a', 'b', 'e'], referentId: 'b' },
+      ),
+    ).toEqual([
+      { referentId: 'b', ajouts: [], retraits: [] },
+      { ajouts: ['e'], retraits: [] },
+    ]);
+    expect(
+      etapesEquipe({ equipeIds: ['a'], referentId: 'a' }, { equipeIds: ['a'], referentId: 'a' }),
+    ).toEqual([]);
   });
 });
 

@@ -126,3 +126,19 @@ describe('schémas', () => {
     ).toBe(false);
   });
 });
+
+describe('identifiants sûrs (S-18)', () => {
+  it('refuse les identifiants qui changeraient un chemin REST ou une clé R2', async () => {
+    const { idDocumentSchema, uidSchema } = await import('./schemas');
+    const { cleR2Fichier } = await import('./api');
+    for (const id of ['a/b', '..', '.', 'a?b', 'a#b', '%2F', 'a b', '__x__', 'a\b', '']) {
+      expect(idDocumentSchema.safeParse(id).success, id).toBe(false);
+      expect(uidSchema.safeParse(id).success, id).toBe(false);
+    }
+    for (const id of ['abc', 'pole_social', 'intervenant_U1-x', 'Zz09']) {
+      expect(idDocumentSchema.safeParse(id).success, id).toBe(true);
+    }
+    expect(() => cleR2Fichier('d1', '../x')).toThrow();
+    expect(cleR2Fichier('d1', 'doc1')).toBe('dossiers/d1/doc1');
+  });
+});

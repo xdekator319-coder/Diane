@@ -4,6 +4,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -12,11 +13,13 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { describe, it } from 'vitest';
 
 import {
   ACTEURS,
+  amorcer,
   auditCreation,
   auditMaj,
   bd,
@@ -55,13 +58,73 @@ describe.skipIf(!SOUS_EMULATEUR)('agenda et annuaire', () => {
       'superadmin',
       'adminEtendu',
       'adminRestreint',
-      'adminZero',
       'intervenant',
       'intervenantHors',
       'accueil',
     ])('%s lit l’agenda (liste sans filtre)', async (a) => {
       await ok(getDoc(doc(bd(t.env, a), 'rendezVous/rv2')));
       await ok(getDocs(collection(bd(t.env, a), 'rendezVous')));
+    });
+
+    // S-07 (test négatif de l'audit) : un admin sans droit « dossiers » ne lit que ses propres rendez-vous.
+    it('admin dossiers = 0 : pas d’agenda complet, seulement les rendez-vous où il intervient', async () => {
+      const db = bd(t.env, 'adminZero');
+      await ko(getDoc(doc(db, 'rendezVous/rv2')));
+      await ko(getDocs(collection(db, 'rendezVous')));
+      await ok(
+        getDocs(query(collection(db, 'rendezVous'), where('intervenantIds', 'array-contains', 'admin-zero'))),
+      );
+      await t.env.withSecurityRulesDisabled(async (ctx) => {
+        await updateDoc(doc(ctx.firestore(), 'rendezVous/rv2'), { intervenantIds: ['admin-zero'] });
+      });
+      await ok(getDoc(doc(db, 'rendezVous/rv2')));
+    });
+
+    // S-07 (test négatif de l'audit) : partageEquipeBase = false.
+    it('partageEquipeBase = false : l’intervenant ne lit que ses rendez-vous et ceux de ses dossiers', async () => {
+      await amorcer(t.env, { securite: { partageEquipeBase: false } });
+      const hors = bd(t.env, 'intervenantHors');
+      await ko(getDoc(doc(hors, 'rendezVous/rv1')));
+      await ok(getDoc(doc(hors, 'rendezVous/rv2')));
+      await ko(getDocs(collection(hors, 'rendezVous')));
+      await ok(
+        getDocs(
+          query(collection(hors, 'rendezVous'), where('intervenantIds', 'array-contains', 'interv-hors')),
+        ),
+      );
+      await ok(getDocs(query(collection(hors, 'rendezVous'), where('dossierId', '==', 'D2'))));
+      await ko(getDocs(query(collection(hors, 'rendezVous'), where('dossierId', '==', 'D1'))));
+      // Membre de l'équipe de D1 sans y intervenir : lit le rendez-vous du dossier.
+      await ok(getDoc(doc(bd(t.env, 'intervenant2'), 'rendezVous/rv1')));
+      await ok(getDocs(collection(bd(t.env, 'accueil'), 'rendezVous')));
+      // Écriture à l'aveugle refusée : pas de modification d'un rendez-vous illisible.
+      await ko(updateDoc(doc(hors, 'rendezVous/rv1'), { statut: 'annule', ...auditMaj('interv-hors') }));
+    });
+
+    // S-25 : même refus que le bénéficiaire corresponde ou non (pas d'oracle sur les dossiers illisibles).
+    it('dossier lié illisible ou fermé : même refus, sans oracle', async () => {
+      await amorcer(t.env, { securite: { partageEquipeBase: false } });
+      const hors = bd(t.env, 'intervenantHors');
+      await ko(setDoc(doc(hors, 'rendezVous/o1'), rdv('intervenantHors', { beneficiaireUid: 'benef' })));
+      await ko(
+        setDoc(doc(hors, 'rendezVous/o2'), rdv('intervenantHors', { beneficiaireUid: 'benef-autre' })),
+      );
+      await ko(setDoc(doc(hors, 'rendezVous/o3'), rdv('intervenantHors', { dossierId: 'INEXISTANT' })));
+      await ok(
+        setDoc(
+          doc(hors, 'rendezVous/o4'),
+          rdv('intervenantHors', { dossierId: 'D2', beneficiaireUid: 'benef-autre' }),
+        ),
+      );
+      await t.env.withSecurityRulesDisabled(async (ctx) => {
+        await updateDoc(doc(ctx.firestore(), 'dossiers/D2'), { statut: 'clos' });
+      });
+      await ko(
+        setDoc(
+          doc(hors, 'rendezVous/o5'),
+          rdv('intervenantHors', { dossierId: 'D2', beneficiaireUid: 'benef-autre' }),
+        ),
+      );
     });
 
     it('bénévole : aucun accès à l’agenda', async () => {
@@ -227,6 +290,30 @@ describe.skipIf(!SOUS_EMULATEUR)('agenda et annuaire', () => {
           ...auditMaj('accueil'),
         }),
       );
+    });
+
+    // Q-21 : l'annulation par le personnel d'un rendez-vous réservé en ligne libère le créneau (même lot).
+    it('libération d’un créneau réservé : seulement avec l’annulation du rendez-vous lié', async () => {
+      const db = bd(t.env, 'accueil');
+      const liberer = { statut: 'libre', rendezVousId: deleteField(), ...auditMaj('accueil') };
+      // Rendez-vous encore planifié : refus.
+      await ko(updateDoc(doc(db, 'creneaux/reserve1'), liberer));
+      // Champ supplémentaire ou rendezVousId conservé : refus.
+      const lot1 = writeBatch(db);
+      lot1.update(doc(db, 'rendezVous/rv1'), { statut: 'annule', ...auditMaj('accueil') });
+      lot1.update(doc(db, 'creneaux/reserve1'), { statut: 'libre', ...auditMaj('accueil') });
+      await ko(lot1.commit());
+      // Bénévole : refus.
+      const b = bd(t.env, 'benevole');
+      const lot2 = writeBatch(b);
+      lot2.update(doc(b, 'rendezVous/rv1'), { statut: 'annule', ...auditMaj('benevole') });
+      lot2.update(doc(b, 'creneaux/reserve1'), { ...liberer, ...auditMaj('benevole') });
+      await ko(lot2.commit());
+      // Annulation et libération dans le même lot : acceptées.
+      const lot = writeBatch(db);
+      lot.update(doc(db, 'rendezVous/rv1'), { statut: 'annule', ...auditMaj('accueil') });
+      lot.update(doc(db, 'creneaux/reserve1'), liberer);
+      await ok(lot.commit());
     });
 
     it('suppression : créneau non réservé seulement', async () => {

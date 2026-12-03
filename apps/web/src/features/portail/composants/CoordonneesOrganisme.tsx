@@ -1,6 +1,7 @@
 import type { ConfigOrganisme } from '@diane/shared';
 import { MailIcon, MapPinIcon, PhoneIcon } from 'lucide-react';
 
+import { lienTelephone } from '@/lib/telephone';
 import { cn } from '@/lib/utils';
 
 /** Comment joindre l'organisme (téléphone, courriel, adresse), avec des liens directs. */
@@ -21,7 +22,7 @@ export function CoordonneesOrganisme({
     <ul className={cn('grid gap-2', className)} aria-label={`Coordonnées de ${nom}`}>
       {telephone && (
         <li>
-          <a href={`tel:${telephone.replace(/[^\d+]/g, '')}`} className={lien}>
+          <a href={lienTelephone(telephone) ?? undefined} className={lien}>
             <PhoneIcon className="size-5 shrink-0" aria-hidden />
             <span>
               Appeler le <strong>{telephone}</strong>

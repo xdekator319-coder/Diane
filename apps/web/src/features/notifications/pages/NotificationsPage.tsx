@@ -35,7 +35,9 @@ import {
   DateRelative,
   EnTetePage,
   EtatVide,
+  nomMembre,
   useConfirmation,
+  useMembresEquipe,
 } from '@/components/commun';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -51,6 +53,7 @@ import {
   enPaquets,
   estLienInterne,
   filtrerNotifications,
+  libelleEmetteur,
   trierNotifications,
   type FiltreLecture,
 } from '../logique';
@@ -112,6 +115,13 @@ export default function NotificationsPage() {
   const uid = acteur?.uid ?? null;
   const [type, setType] = useState<TypeNotification | 'tous'>('tous');
   const [lecture, setLecture] = useState<FiltreLecture>('toutes');
+  // S-06 : émetteur affiché (nom du membre ; « Système » pour les notifications de l'API).
+  const { parUid } = useMembresEquipe();
+  const emetteur = (id: string | undefined) =>
+    libelleEmetteur(id, uid, (u) => {
+      const m = parUid.get(u);
+      return m ? nomMembre(m) : null;
+    });
 
   // Contrat de requêtes : filtre `destinataireId == uid` obligatoire.
   const requete = useMemo(
@@ -258,6 +268,7 @@ export default function NotificationsPage() {
             <ElementNotification
               key={n.id}
               notification={n}
+              emetteur={emetteur(n.emetteurId)}
               surSupprimer={() => void demanderSuppression(n)}
             />
           ))}
@@ -276,9 +287,11 @@ export default function NotificationsPage() {
 
 function ElementNotification({
   notification: n,
+  emetteur,
   surSupprimer,
 }: {
   notification: NotificationAvecId;
+  emetteur: string;
   surSupprimer: () => void;
 }) {
   const Icone = ICONES[n.type];
@@ -313,7 +326,7 @@ function ElementNotification({
           <p className="text-muted-foreground text-sm break-words whitespace-pre-line">{n.corps}</p>
         )}
         <p className="text-muted-foreground text-xs">
-          {LIBELLES_TYPE_NOTIFICATION[n.type]} · <DateRelative valeur={n.creeLe} />
+          {LIBELLES_TYPE_NOTIFICATION[n.type]} · De : {emetteur} · <DateRelative valeur={n.creeLe} />
         </p>
       </div>
       <div className="flex flex-wrap gap-2 sm:justify-end">

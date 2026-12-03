@@ -14,6 +14,7 @@
  */
 import type {
   AvecId,
+  ClotureArchivee,
   ConfigAri,
   ConfigOrganisme,
   ConfigPortail,
@@ -158,6 +159,7 @@ export const refs = {
   evaluation: (dossierId: string, id: string) =>
     document<Evaluation>('evaluations', 'dossiers', dossierId, 'evaluations', id),
 
+  clotures: (dossierId: string) => col<ClotureArchivee>('clotures', 'dossiers', dossierId, 'clotures'),
   historique: (dossierId: string) => col<Historique>('historique', 'dossiers', dossierId, 'historique'),
   entreeHistorique: (dossierId: string, id: string) =>
     document<Historique>('historique', 'dossiers', dossierId, 'historique', id),

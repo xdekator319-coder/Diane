@@ -23,6 +23,7 @@ import {
   environnementDeTest,
   ko,
   ok,
+  sansRegles,
   SOUS_EMULATEUR,
   type CleActeur,
 } from './outils';
@@ -274,6 +275,86 @@ describe.skipIf(!SOUS_EMULATEUR)('sous-collections du dossier', () => {
           doc(bd(t.env, 'intervenant'), 'dossiers/D1/evaluations/x'),
           evaluation('intervenant', { domaines: { inconnu: {} } }),
         ),
+      );
+    });
+  });
+
+  // Q-05 : documents fusionnés depuis un pré-dossier (champs posés par l'API) : l'équipe les corrige et
+  // les valide, sans jamais poser ni modifier ces champs.
+  describe('documents issus de la fusion (Q-05)', () => {
+    const marquer = (chemin: string, o: Record<string, unknown>) =>
+      sansRegles(t.env, (s) => updateDoc(doc(s, chemin), o));
+
+    it('auto-évaluation fusionnée : corrigée puis validée par l’intervenant de l’équipe', async () => {
+      await marquer('dossiers/D1/evaluations/e1', { autoEvaluation: true, fusionDepuis: 'P1' });
+      const db = bd(t.env, 'intervenant');
+      await ok(
+        updateDoc(doc(db, 'dossiers/D1/evaluations/e1'), {
+          synthese: 'Corrigée',
+          ...auditMaj('interv-equipe'),
+        }),
+      );
+      await ko(
+        updateDoc(doc(db, 'dossiers/D1/evaluations/e1'), {
+          autoEvaluation: false,
+          ...auditMaj('interv-equipe'),
+        }),
+      );
+      await ko(
+        updateDoc(doc(db, 'dossiers/D1/evaluations/e1'), {
+          fusionDepuis: 'D2',
+          ...auditMaj('interv-equipe'),
+        }),
+      );
+      await ok(
+        updateDoc(doc(db, 'dossiers/D1/evaluations/e1'), {
+          valide: { par: 'interv-equipe', le: serverTimestamp() },
+          ...auditMaj('interv-equipe'),
+        }),
+      );
+      await ko(
+        setDoc(doc(db, 'dossiers/D1/evaluations/n'), {
+          type: 'bilan',
+          date: Timestamp.now(),
+          domaines: {},
+          urgenceGlobale: 'modere',
+          synthese: 'x',
+          autoEvaluation: true,
+          ...auditCreation('interv-equipe'),
+        }),
+      );
+    });
+
+    it('pièce fusionnée (fusionDepuis, alertesPour) : modifiable, champs de l’API immuables', async () => {
+      await marquer('dossiers/D1/documents/admin1', { fusionDepuis: 'P1', alertesPour: '2027-01-01' });
+      const db = bd(t.env, 'accueil');
+      await ok(
+        updateDoc(doc(db, 'dossiers/D1/documents/admin1'), { nom: 'Renommée', ...auditMaj('accueil') }),
+      );
+      await ko(
+        updateDoc(doc(db, 'dossiers/D1/documents/admin1'), { fusionDepuis: 'X', ...auditMaj('accueil') }),
+      );
+      await ko(
+        updateDoc(doc(db, 'dossiers/D1/documents/admin1'), {
+          alertesPour: '2030-01-01',
+          ...auditMaj('accueil'),
+        }),
+      );
+    });
+
+    it('membre du foyer fusionné : modifiable, fusionDepuis immuable et jamais posé par un client', async () => {
+      await marquer('dossiers/D1/foyer/f1', { fusionDepuis: 'P1' });
+      const db = bd(t.env, 'accueil');
+      await ok(updateDoc(doc(db, 'dossiers/D1/foyer/f1'), { prenom: 'Léa', ...auditMaj('accueil') }));
+      await ko(updateDoc(doc(db, 'dossiers/D1/foyer/f1'), { fusionDepuis: 'X', ...auditMaj('accueil') }));
+      await ko(
+        setDoc(doc(db, 'dossiers/D1/foyer/n'), {
+          prenom: 'X',
+          lien: 'enfant',
+          aCharge: false,
+          fusionDepuis: 'P1',
+          ...auditCreation('accueil'),
+        }),
       );
     });
   });

@@ -162,7 +162,7 @@ describe('format de stockage', () => {
       ...contenu,
     });
 
-    mod.demarrerFileTeleversement(); // hors-ligne : lecture et migration seulement
+    await mod.demarrerFileTeleversement(); // hors-ligne : lecture et migration seulement
     await vi.waitFor(() => expect(stockes()[0]).toHaveProperty('v', 2));
     const [migre] = stockes();
     expect(migre).not.toHaveProperty('nom');
@@ -369,7 +369,9 @@ describe('reprise automatique', () => {
       blob: fichier('A'),
       nom: 'a.pdf',
     });
-    mod.demarrerFileTeleversement(); // hors-ligne : le vidage initial ne fait rien
+    // Attendre le premier passage : sinon il peut se terminer APRÈS le retour du réseau simulé ci-dessous
+    // et envoyer le fichier (WebCrypto s'exécute hors du fil principal — Q-31).
+    await mod.demarrerFileTeleversement(); // hors-ligne : le vidage initial ne fait rien
     await laisserFiler();
     // Réseau revenu sans événement `online` (appareil en veille, onglet en arrière-plan…).
     reseau.onLine = true;
@@ -396,7 +398,7 @@ describe('reprise automatique', () => {
       blob: fichier('A'),
       nom: 'a.pdf',
     });
-    mod.demarrerFileTeleversement(); // hors-ligne : le vidage initial ne fait rien
+    await mod.demarrerFileTeleversement(); // hors-ligne : le vidage initial ne fait rien
     await laisserFiler();
     reseau.onLine = true;
     documentSimule.dispatchEvent(new Event('visibilitychange'));
@@ -407,7 +409,7 @@ describe('reprise automatique', () => {
 
 describe('diffusion entre onglets', () => {
   it('signale les changements par un message sans donnée', async () => {
-    mod.demarrerFileTeleversement();
+    await mod.demarrerFileTeleversement();
     await mod.mettreEnFileTeleversement({
       dossierId: 'd1',
       documentId: 'a',
@@ -421,7 +423,7 @@ describe('diffusion entre onglets', () => {
   });
 
   it('relit IndexedDB et notifie ses abonnés quand un autre onglet signale un changement', async () => {
-    mod.demarrerFileTeleversement();
+    await mod.demarrerFileTeleversement();
     await vi.waitFor(() => expect(CanalSimule.instances).toHaveLength(1));
     const autreOnglet = new CanalSimule('diane-file-televersement');
 
@@ -458,7 +460,7 @@ describe('diffusion entre onglets', () => {
 
   it('fonctionne sans BroadcastChannel (repli silencieux)', async () => {
     vi.stubGlobal('BroadcastChannel', undefined);
-    mod.demarrerFileTeleversement();
+    await mod.demarrerFileTeleversement();
     await mod.mettreEnFileTeleversement({
       dossierId: 'd1',
       documentId: 'a',

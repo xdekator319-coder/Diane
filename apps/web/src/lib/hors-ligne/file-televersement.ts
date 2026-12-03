@@ -395,9 +395,10 @@ let arreter: (() => void) | null = null;
  * Démarre la surveillance (idempotent) : lecture (et migration) de la file, vidage immédiat, au retour
  * du réseau, au retour de la page au premier plan, et reprise périodique des échecs transitoires.
  * Appelé par la coquille une fois la session prête (un jeton est nécessaire pour l'API).
+ * Renvoie la promesse du premier passage (lecture + vidage), pour qui doit l'attendre (tests).
  */
-export function demarrerFileTeleversement(): void {
-  if (arreter || typeof window === 'undefined') return;
+export function demarrerFileTeleversement(): Promise<void> {
+  if (arreter || typeof window === 'undefined') return Promise.resolve();
   const vidageAuto = () => void viderFileTeleversement().catch(ignorer);
   const surEnLigne = () => vidageAuto();
   const surHorsLigne = () => reprise?.evaluer();
@@ -426,7 +427,7 @@ export function demarrerFileTeleversement(): void {
     diffusion = null;
     arreter = null;
   };
-  void rafraichir()
+  return rafraichir()
     .then(() => viderFileTeleversement())
     .catch(ignorer);
 }
@@ -434,6 +435,12 @@ export function demarrerFileTeleversement(): void {
 /** Arrête la surveillance : écouteurs, minuterie de reprise et canal inter-onglets (idempotent). */
 export function arreterFileTeleversement(): void {
   arreter?.();
+}
+
+/** Relit la file dans IndexedDB et renvoie le nombre d'éléments (même si la surveillance n'est pas démarrée). */
+export async function compterFileTeleversement(): Promise<number> {
+  await rafraichir();
+  return instantane.elements.length;
 }
 
 /** Instantané courant de la file (hors React). */

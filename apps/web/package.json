@@ -11,7 +11,7 @@
     "icones": "node scripts/generer-icones.mjs",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run"
   },
   "dependencies": {
     "@diane/shared": "*",

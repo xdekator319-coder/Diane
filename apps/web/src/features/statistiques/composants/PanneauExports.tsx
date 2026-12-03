@@ -21,7 +21,7 @@ import {
 } from '../exports';
 import {
   construireTableaux,
-  libellePeriode,
+  libellePeriodeExport,
   MENTION_ANONYMISATION,
   nomFichierExport,
   type OptionPerimetre,
@@ -61,7 +61,8 @@ export function PanneauExports({
         titre: 'Rapport statistique d’activité',
         organisme,
         perimetre: option.libelle,
-        periode: `${libellePeriode(stats)} (12 mois glissants)`,
+        // Q-19 : seul le tableau mensuel couvre 12 mois ; les autres totaux sont cumulés depuis la mise en service.
+        periode: libellePeriodeExport(stats),
         calculeLe: formaterDateHeure(stats.genereLe),
         genereLe: formaterDateHeure(new Date()),
       };

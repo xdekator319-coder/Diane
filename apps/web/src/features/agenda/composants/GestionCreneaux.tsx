@@ -68,6 +68,7 @@ import {
   supprimerCreneaux,
   useCreneauxPeriode,
   useDroitsAgenda,
+  useFiltreAgenda,
   useFuseau,
   useSalles,
   type CreneauAvecId,
@@ -418,6 +419,7 @@ function creneauxDeLaSaisie(
 
 function FormulaireCreneaux({ aujourdhui, onFermer }: { aujourdhui: string; onFermer: () => void }) {
   const { acteur } = useAuth();
+  const filtreAgenda = useFiltreAgenda();
   const fuseau = useFuseau();
   const confirmer = useConfirmation();
   const { parUid } = useMembresEquipe();
@@ -457,7 +459,7 @@ function FormulaireCreneaux({ aujourdhui, onFermer }: { aujourdhui: string; onFe
     try {
       const premiers = resultat.creneaux[0]!.debut;
       const derniers = resultat.creneaux[resultat.creneaux.length - 1]!.fin;
-      const occupations = await chargerOccupations(premiers, derniers);
+      const occupations = await chargerOccupations(premiers, derniers, filtreAgenda);
       const { acceptees, rejetees } = filtrerSansConflit(
         resultat.creneaux.map((c) => ({
           debut: c.debut.getTime(),

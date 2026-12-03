@@ -21,6 +21,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { dateCivileAujourdhui, formaterDate } from '@/lib/dates';
 import type { EtatCollection } from '@/lib/firestore';
+import { lienTelephone } from '@/lib/telephone';
 import { cn } from '@/lib/utils';
 
 import { statutConsentementEffectif } from './logique';
@@ -150,10 +151,11 @@ export function LienTelephone({
   libelle?: string;
   className?: string;
 }) {
-  const cible = numero.replace(/[^\d+]/g, '');
+  const cible = lienTelephone(numero);
+  if (!cible) return <span className={className}>{numero}</span>;
   return (
     <a
-      href={`tel:${cible}`}
+      href={cible}
       className={cn(
         'text-primary inline-flex min-h-11 items-center gap-2 font-medium underline-offset-4 hover:underline md:min-h-8',
         className,

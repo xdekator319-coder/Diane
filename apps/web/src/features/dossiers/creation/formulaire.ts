@@ -19,6 +19,7 @@ import {
   domaineSchema,
   GENRES,
   jetonsRecherche,
+  MAX_EQUIPE_INITIALE,
   numeroTelephoneSchema,
   permissionsEffectives,
   PREFERENCES_CONTACT,
@@ -87,6 +88,17 @@ export const formulaireDossierSchema = z
     }),
   })
   .superRefine((v, ctx) => {
+    // Règles : au plus MAX_EQUIPE_INITIALE membres (référent compris) à la création ; les suivants
+    // s'ajoutent ensuite depuis la fiche, un par écriture.
+    const equipe = new Set(v.attribution.equipeIds.filter(Boolean));
+    if (v.attribution.referentId) equipe.add(v.attribution.referentId);
+    if (equipe.size > MAX_EQUIPE_INITIALE) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['attribution', 'equipeIds'],
+        message: `${MAX_EQUIPE_INITIALE} membres au maximum à l’ouverture (référent·e compris·e) ; complétez ensuite depuis la fiche.`,
+      });
+    }
     if (v.dateNaissance) {
       if (!dateCivileSchema.safeParse(v.dateNaissance).success) {
         ctx.addIssue({ code: 'custom', path: ['dateNaissance'], message: 'Date invalide.' });

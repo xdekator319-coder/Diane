@@ -251,6 +251,7 @@ export function ListeDossiers({ filtresInitiaux }: { filtresInitiaux: FiltresLis
             chargement={liste.chargement && liste.recus === 0}
             taillePage={0}
             surActivationLigne={(d) => router.push(lienFicheDossier(d.id))}
+            lienDansLigne
             rendreCarte={rendreCarte}
             vide={
               <EtatVide

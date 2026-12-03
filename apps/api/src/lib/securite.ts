@@ -26,8 +26,23 @@ export function appliquerEntetesBase(h: Headers): void {
 }
 
 /**
+ * Hôtes exacts joints par le SDK Firebase du client (S-21) : `firebase/auth` (identitytoolkit, securetoken)
+ * et `firebase/firestore` (canal WebChannel sur firestore.googleapis.com). Aucun joker.
+ */
+export const HOTES_FIREBASE = [
+  'https://identitytoolkit.googleapis.com',
+  'https://securetoken.googleapis.com',
+  'https://firestore.googleapis.com',
+] as const;
+
+/**
  * `emulateurs` : origines locales des émulateurs Firebase, ajoutées à `connect-src` UNIQUEMENT en
  * développement (`ENVIRONMENT === 'dev'`) ; jamais en production.
+ *
+ * `style-src 'unsafe-inline'` est conservé à dessein (S-21) : les composants Radix/shadcn posent des
+ * attributs `style` en ligne (positionnement des menus, `--radix-*`), et next/font injecte une balise
+ * `<style>`. Les attributs `style` ne peuvent pas porter de nonce ; le risque résiduel (injection CSS) est
+ * faible avec un `script-src` strict et sans contenu HTML fourni par les utilisateurs.
  */
 export function politiqueCsp(nonce: string, emulateurs: readonly string[] = []): string {
   const locales = emulateurs.map((h) => ` http://${h}`).join('');
@@ -37,7 +52,7 @@ export function politiqueCsp(nonce: string, emulateurs: readonly string[] = []):
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
-    `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com${locales}`,
+    `connect-src 'self' ${HOTES_FIREBASE.join(' ')}${locales}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "frame-src 'none'",
@@ -85,6 +100,22 @@ function estNavigationProbable(req: Request): boolean {
   if ((req.headers.get('accept') ?? '').includes('text/html')) return true;
   const chemin = new URL(req.url).pathname;
   return chemin.endsWith('/') || chemin.endsWith('.html') || !/\.[a-z0-9]+$/i.test(chemin);
+}
+
+const HOTES_LOCAUX = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * S-36 : `ENVIRONMENT=dev` assouplit la vérification des jetons (émulateurs) et expose des liens de
+ * développement. Servi sur un nom d'hôte non local, c'est une erreur de déploiement : refus (503).
+ */
+export function refusDevNonLocal(requete: Request, env: Pick<Env, 'ENVIRONMENT'>): Response | null {
+  if (env.ENVIRONMENT !== 'dev') return null;
+  const hote = new URL(requete.url).hostname;
+  if (HOTES_LOCAUX.has(hote) || hote.endsWith('.localhost')) return null;
+  return new Response('Configuration de développement refusée sur un hôte public.', {
+    status: 503,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
 }
 
 /** Sert un fichier de l'export statique, avec CSP à nonce pour le HTML. */

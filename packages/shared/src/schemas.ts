@@ -89,8 +89,14 @@ export const dateCivileSchema = z
   .string()
   .refine(estDateCivileValide, { message: 'Date invalide (format attendu : AAAA-MM-JJ).' });
 
-export const uidSchema = z.string().min(1).max(128);
-export const idDocumentSchema = z.string().min(1).max(200);
+/**
+ * Identifiant sûr dans un chemin REST Firestore ou une clé R2 (S-18) : ni `/`, ni barre oblique inverse,
+ * ni `?`, `#`, `%`, ni espace ou caractère de contrôle ; ni `.`/`..`, ni `__…__` (réservés par Firestore).
+ */
+// eslint-disable-next-line no-control-regex
+export const ID_SUR = /^(?!\.{1,2}$)(?!__.*__$)[^/\\?#%\s\u0000-\u001f]{1,200}$/u;
+export const uidSchema = z.string().min(1).max(128).regex(ID_SUR, 'Identifiant invalide.');
+export const idDocumentSchema = z.string().min(1).max(200).regex(ID_SUR, 'Identifiant invalide.');
 
 export const texteCourtSchema = z.string().trim().max(200);
 export const texteRequisSchema = z.string().trim().min(1, MSG_REQUIS).max(200);
@@ -158,6 +164,11 @@ export const utilisateurSchema = z.object({
   creePar: uidSchema,
   modifieLe: horodatageSchema,
   derniereConnexion: horodatageSchema.optional(),
+  /**
+   * Révocation de session (S-10) : tout jeton d'identité émis (`auth_time`) avant cet instant est refusé
+   * par l'API. Écrit uniquement par le serveur (désactivation, réinitialisation MFA, rattachement portail).
+   */
+  jetonsValidesApres: horodatageSchema.optional(),
 });
 
 export const membreEquipeSchema = z.object({
@@ -233,6 +244,11 @@ export const configAriSaisieSchema = z.object({
   }),
   contexteDossier: z.boolean(),
   quotaJournalierParUtilisateur: z.number().int().min(0).max(10000),
+  /**
+   * Acceptation explicite, par le super administrateur, de l'envoi de contenus à un fournisseur d'IA
+   * externe (Gemini, Anthropic : hors infrastructure de l'organisme). Faux ou absent : repli sur Workers AI.
+   */
+  fournisseurExterneAccepte: z.boolean().optional(),
 });
 export const configAriSchema = configAriSaisieSchema.extend({
   modifieLe: horodatageSchema.optional(),
@@ -292,6 +308,15 @@ export const clotureSaisieSchema = z.object({
 export const clotureSchema = clotureSaisieSchema.extend({
   date: horodatageSchema,
   par: uidSchema,
+});
+
+/**
+ * Clôture antérieure archivée à la réouverture (`dossiers/{id}/clotures/{auto}`, Q-04) : copie exacte de
+ * `dossier.cloture`, plus l'auteur et l'heure de la réouverture. Écrite dans le lot de la réouverture.
+ */
+export const clotureArchiveeSchema = clotureSchema.extend({
+  rouvertLe: horodatageSchema,
+  rouvertPar: uidSchema,
 });
 
 /** Champs d'un dossier saisis dans les formulaires (les champs calculés sont posés par la couche de données). */

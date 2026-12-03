@@ -28,7 +28,13 @@ import { ErreurHttp } from '../lib/erreurs';
 import { HEURE_SERVEUR, SUPPRIMER, type Ecriture } from '../lib/firestore';
 import type { Identite, ModificationCompte } from '../lib/identite';
 import { LIMITES, verifierLimite } from '../lib/limites';
-import { firestoreServeur, identiteServeur, urlApplication } from '../lib/services';
+import {
+  estDev,
+  firestoreServeur,
+  hoteEmulateurAuth,
+  identiteServeur,
+  urlApplication,
+} from '../lib/services';
 import { lireJson, lireParametres } from '../lib/validation';
 
 export const routesAdminUtilisateurs = new Hono<AppEnv>();
@@ -42,8 +48,16 @@ export function urlRetourConnexion(env: Env): string | undefined {
 }
 
 /**
- * Envoie (ou à défaut génère) le lien de définition du mot de passe.
- * Le lien n'est renvoyé que si le courriel n'a pas été envoyé (à transmettre en main propre).
+ * Le lien brut de (re)définition du mot de passe ne sort de l'API qu'en développement avec l'émulateur
+ * Auth (S-09) : en production, seul Firebase l'envoie, à l'adresse du compte (`accounts:sendOobCode`).
+ */
+export function lienRenvoyable(env: Env): boolean {
+  return estDev(env) && !!hoteEmulateurAuth(env);
+}
+
+/**
+ * Envoie le courriel de définition du mot de passe (Firebase Authentication). Le lien n'est jamais
+ * renvoyé au personnel, sauf en développement avec l'émulateur (S-09).
  */
 export async function inviterParCourriel(
   idt: Identite,
@@ -52,19 +66,21 @@ export async function inviterParCourriel(
   envoyer: boolean,
 ): Promise<{ courrielEnvoye: boolean; lien?: string }> {
   const continueUrl = urlRetourConnexion(env);
+  let courrielEnvoye = false;
   if (envoyer) {
     try {
       await idt.lienMotDePasse(courriel, { envoyer: true, continueUrl });
-      return { courrielEnvoye: true };
+      courrielEnvoye = true;
     } catch {
-      /* repli : lien à transmettre */
+      courrielEnvoye = false;
     }
   }
+  if (!lienRenvoyable(env)) return { courrielEnvoye };
   try {
     const { lien } = await idt.lienMotDePasse(courriel, { envoyer: false, continueUrl });
-    return { courrielEnvoye: false, ...(lien ? { lien } : {}) };
+    return { courrielEnvoye, ...(lien ? { lien } : {}) };
   } catch {
-    return { courrielEnvoye: false };
+    return { courrielEnvoye };
   }
 }
 
@@ -204,6 +220,8 @@ routesAdminUtilisateurs.patch('/:uid', async (c) => {
     const champs: Record<string, unknown> = { modifieLe: HEURE_SERVEUR, modifiePar: acteur.uid };
     if (corps.role !== undefined) champs.role = role;
     if (corps.actif !== undefined) champs.actif = actif;
+    // S-10 : une désactivation invalide immédiatement les jetons déjà émis (vérifié par `authentifier`).
+    if (actifActuel && !actif) champs.jetonsValidesApres = HEURE_SERVEUR;
     if (corps.nom !== undefined) champs.nom = corps.nom;
     if (corps.prenom !== undefined) champs.prenom = corps.prenom;
     if (corps.poles !== undefined) champs.poles = corps.poles;
@@ -293,6 +311,12 @@ routesAdminUtilisateurs.post('/:uid/reinitialiser-mfa', async (c) => {
   if (!doc) throw new ErreurHttp('introuvable', 'Utilisateur introuvable.');
   await identiteServeur(c.env).supprimerFacteursMfa(uid);
   await fs.ecrireLot([
+    // S-10 : les sessions ouvertes avec l'ancien facteur sont refusées par l'API sans attendre l'expiration.
+    {
+      type: 'modifier',
+      chemin: `utilisateurs/${uid}`,
+      champs: { jetonsValidesApres: HEURE_SERVEUR, modifieLe: HEURE_SERVEUR, modifiePar: c.var.acteur.uid },
+    },
     ecritureAudit({
       acteur: c.var.acteur,
       action: 'modification',
@@ -317,26 +341,29 @@ routesAdminUtilisateurs.post('/:uid/lien-mot-de-passe', async (c) => {
   const courriel = typeof doc.donnees.courriel === 'string' ? doc.donnees.courriel : '';
   if (!courriel) throw new ErreurHttp('conflit', 'Ce compte n’a pas d’adresse courriel.');
 
+  // S-09 : le courriel est toujours envoyé par Firebase à l'adresse du compte ; le lien n'est renvoyé
+  // qu'en développement (émulateur). `envoyerCourriel: false` n'a d'effet qu'en développement.
   const idt = identiteServeur(c.env);
-  const continueUrl = urlRetourConnexion(c.env);
-  const { lien } = await idt.lienMotDePasse(courriel, { envoyer: false, continueUrl });
-  if (!lien) throw new ErreurHttp('service_indisponible');
-  let courrielEnvoye = false;
-  if (corps.envoyerCourriel) {
-    try {
-      await idt.lienMotDePasse(courriel, { envoyer: true, continueUrl });
-      courrielEnvoye = true;
-    } catch {
-      courrielEnvoye = false;
-    }
+  const dev = lienRenvoyable(c.env);
+  const invitation = await inviterParCourriel(idt, c.env, courriel, corps.envoyerCourriel || !dev);
+  if (!invitation.courrielEnvoye && !invitation.lien) {
+    throw new ErreurHttp('service_indisponible', 'Le courriel de réinitialisation n’a pas pu être envoyé.');
   }
   await fs.ecrireLot([
     ecritureAudit({
       acteur: c.var.acteur,
       action: 'modification',
       cible: { type: 'utilisateur', id: uid },
-      details: `Lien de définition du mot de passe généré${courrielEnvoye ? ' et envoyé par courriel' : ''}`,
+      details: invitation.courrielEnvoye
+        ? 'Courriel de définition du mot de passe envoyé'
+        : 'Lien de définition du mot de passe généré (développement)',
     }),
   ]);
-  return c.json(reponseLienMotDePasseSchema.parse({ lien, courrielEnvoye }));
+  return c.json(
+    reponseLienMotDePasseSchema.parse({
+      courrielEnvoye: invitation.courrielEnvoye,
+      courriel,
+      ...(invitation.lien ? { lien: invitation.lien } : {}),
+    }),
+  );
 });

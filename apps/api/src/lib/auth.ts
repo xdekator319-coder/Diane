@@ -4,7 +4,8 @@
  * `authentifier()` : jeton d'identité Firebase vérifié → lecture groupée de `utilisateurs/{uid}` et
  * `config/securite` (une sous-requête) → refus si le profil est absent, inactif, si le rôle du document
  * diffère du claim `role`, ou si un membre du personnel n'a pas validé son second facteur (TOTP) alors que
- * `config/securite.mfaObligatoire !== false`. Expose `c.var.acteur`, `c.var.jeton`, `c.var.jetonIdentite`,
+ * `config/securite.mfaObligatoire !== false`, ou si le jeton a été émis (`auth_time`) avant
+ * `utilisateurs/{uid}.jetonsValidesApres` (révocation, S-10). Expose `c.var.acteur`, `c.var.jeton`, `c.var.jetonIdentite`,
  * `c.var.configSecurite`.
  */
 import { estPersonnel, peut, type Capacite, type ContextePermission, type Role } from '@diane/shared';
@@ -14,6 +15,7 @@ import type { AppEnv } from '../env';
 import { acteurDepuisDoc } from './acteur';
 import { cheminConfig, configDepuisDoc } from './config';
 import { ErreurHttp } from './erreurs';
+import { HorodatageFs } from './firestore';
 import { ErreurJeton, verifierJetonFirebase } from './jetons';
 import { firestoreServeur, hoteEmulateurAuth } from './services';
 
@@ -57,6 +59,11 @@ export function authentifier(o: { tolerer?: readonly Tolerance[] } = {}): Middle
 
     const acteur = acteurDepuisDoc(jeton.uid, profil, jeton);
     if (!acteur.actif) throw new ErreurHttp('compte_inactif');
+    // S-10 : révocation de session sans sous-requête supplémentaire (champ lu avec le profil).
+    const valideApres = (profil.donnees as { jetonsValidesApres?: unknown }).jetonsValidesApres;
+    if (valideApres instanceof HorodatageFs && jeton.authTime < valideApres.seconds) {
+      throw new ErreurHttp('jeton_invalide');
+    }
     if (acteur.claimRole !== acteur.role && !tolerer.has('claims')) throw new ErreurHttp('claims_obsoletes');
     if (
       estPersonnel(acteur.role) &&

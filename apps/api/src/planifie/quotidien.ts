@@ -1,17 +1,27 @@
 /**
- * Tâche quotidienne :
- * 1. dossiers `actif` sans contact depuis `inactiviteAlerteJours` → notification `inactivite` au référent
- *    (une fois par période : `alerteInactiviteLe`) ;
- * 2. pièces dont `dateExpiration` approche (`alerteExpirationJours`, idempotent via `alertesEnvoyees`) —
- *    requête de groupe de collections `documents` (compte de service, `allDescendants`) ;
- * 3. consentements expirés (`consentement.expireLe` dépassé) → statut `expire` + notification `consentement` ;
- * 4. recalcul des statistiques ;
- * 5. signalement au(x) superadmin(s) des dossiers clos/archivés dont `conservationJusquau` est dépassé
- *    (JAMAIS de suppression automatique ; nouveau signalement au plus tous les 30 jours) ;
- * 6. purge des compteurs de limitation de débit expirés (`limites.expireLe` dépassé) — la politique TTL
- *    native de Firestore exige la facturation, indisponible sur le palier gratuit.
+ * Tâches quotidiennes, réparties en trois déclencheurs pour tenir dans 50 sous-requêtes chacune (Q-24) :
  *
- * Plafonds par exécution (reprise le lendemain) ; écritures par commits groupés ; chaque étape est isolée.
+ * `tacheQuotidienne` (CRON_QUOTIDIEN) :
+ * 1. dossiers `actif` sans contact depuis `inactiviteAlerteJours` → notification `inactivite` au référent
+ *    (une fois par période : `alerteInactiviteLe`) ; lecture par pages de `PAGE_INACTIVITE` avec curseur de
+ *    reprise (`systeme/taches.curseurs.inactivite`, Q-12) : tout le parc est couvert en quelques jours ;
+ * 2. pièces dont `dateExpiration` approche (`alerteExpirationJours`) — idempotent via `alertesEnvoyees`,
+ *    ré-armé quand la pièce est renouvelée (`alertesPour` ≠ `dateExpiration`, Q-03) — requête de groupe de
+ *    collections `documents` (compte de service, `allDescendants`) ;
+ * 3. consentements expirés : filtre serveur `consentement.statut == 'valide'` (index, Q-13) → `expire` +
+ *    notification `consentement`.
+ *
+ * `tacheStatistiques` (CRON_STATISTIQUES) : recalcul des statistiques s'il y a eu des modifications (Q-01).
+ *
+ * `tacheEntretien` (CRON_ENTRETIEN) :
+ * 4. signalement au(x) superadmin(s) des dossiers clos/archivés dont `conservationJusquau` est dépassé
+ *    (JAMAIS de suppression automatique ; au plus tous les 30 jours ; filtre serveur et curseur, Q-12/Q-13) ;
+ * 5. purges (Q-14) : compteurs `limites` expirés (jusqu'à 3 × 400), notifications lues de plus de 90 jours,
+ *    journal `courriels` de plus de 30 jours — la politique TTL native exige la facturation.
+ *
+ * Chaque étape est isolée et consignée dans `systeme/taches` (Q-22, `suivi.ts`).
+ * Coût estimé (Q-24) : quotidienne ≈ 12 sous-requêtes, entretien ≈ 12, statistiques ≈ 40 ; le CPU est dominé
+ * par le décodage JSON (≈ 1 ms par 100 documents) : < 10 ms par exécution aux plafonds par défaut.
  */
 import type { Env } from '../env';
 import { lireConfigs } from '../lib/config';
@@ -23,13 +33,23 @@ import {
   type DocFs,
   type Ecriture,
   type Firestore,
+  type Requete,
 } from '../lib/firestore';
 import { ecritureNotification, lienDossier } from '../lib/notifications';
 import { firestoreServeur } from '../lib/services';
 import { ajouterJours, dateCivileFuseau, ecartJours } from '../lib/temps';
 import { recalculerStatistiques } from '../statistiques/recalcul';
+import { curseur, enregistrerEtapes, lireSuivi, type ResultatEtape } from './suivi';
 
 const JOUR = 86_400_000;
+/** Dossiers actifs examinés par exécution (inactivité). */
+export const PAGE_INACTIVITE = 300;
+/** Dossiers échus examinés par exécution (conservation). */
+export const PAGE_CONSERVATION = 300;
+/** Âge des notifications lues purgées (jours). */
+export const PURGE_NOTIFICATIONS_JOURS = 90;
+/** Âge du journal des courriels purgé (jours). */
+export const PURGE_COURRIELS_JOURS = 30;
 
 export interface OptionsQuotidien {
   maintenant?: Date;
@@ -39,7 +59,6 @@ export interface OptionsQuotidien {
   maxConsentements?: number;
   maxConservation?: number;
   maxPurgeLimites?: number;
-  statistiques?: boolean;
 }
 
 export interface BilanQuotidien {
@@ -48,8 +67,37 @@ export interface BilanQuotidien {
   consentements: number;
   conservation: number;
   limitesPurgees: number;
+  notificationsPurgees: number;
+  courrielsPurges: number;
   statistiques: boolean;
   erreurs: string[];
+}
+
+function bilanVide(): BilanQuotidien {
+  return {
+    inactivite: 0,
+    expirations: 0,
+    consentements: 0,
+    conservation: 0,
+    limitesPurgees: 0,
+    notificationsPurgees: 0,
+    courrielsPurges: 0,
+    statistiques: false,
+    erreurs: [],
+  };
+}
+
+/** Exécute une étape isolée et consigne son résultat. */
+function executeur(bilan: BilanQuotidien, etapes: Record<string, ResultatEtape>) {
+  return async (nom: string, fn: () => Promise<void>): Promise<void> => {
+    try {
+      await fn();
+      etapes[nom] = { ok: true };
+    } catch (e) {
+      bilan.erreurs.push(nom);
+      etapes[nom] = { ok: false, erreur: e };
+    }
+  };
 }
 
 const chaines = (v: unknown): string[] =>
@@ -72,36 +120,23 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
   const maintenantDate = o.maintenant ?? new Date();
   const maintenant = maintenantDate.getTime();
   const fs = o.fs ?? firestoreServeur(env);
-  const bilan: BilanQuotidien = {
-    inactivite: 0,
-    expirations: 0,
-    consentements: 0,
-    conservation: 0,
-    limitesPurgees: 0,
-    statistiques: false,
-    erreurs: [],
-  };
-  const { configs } = await lireConfigs(fs, ['securite', 'organisme']);
+  const bilan = bilanVide();
+  const etapes: Record<string, ResultatEtape> = {};
+  const curseurs: Record<string, unknown> = {};
+  const [{ configs }, suivi] = await Promise.all([lireConfigs(fs, ['securite', 'organisme']), lireSuivi(fs)]);
   const aujourdhui = dateCivileFuseau(maintenantDate, configs.organisme.fuseauHoraire);
-
-  const etape = async (nom: string, fn: () => Promise<void>): Promise<void> => {
-    try {
-      await fn();
-    } catch (e) {
-      bilan.erreurs.push(nom);
-      console.error(
-        JSON.stringify({ niveau: 'erreur', tache: 'quotidienne', etape: nom, message: (e as Error).message }),
-      );
-    }
-  };
+  const etape = executeur(bilan, etapes);
 
   // 1. Inactivité -----------------------------------------------------------------------------
   await etape('inactivite', async () => {
     const jours = configs.securite.inactiviteAlerteJours;
     const max = o.maxInactivite ?? 150;
+    const depuis = curseur(suivi, 'inactivite');
     const actifs = await fs.requete({
       collection: 'dossiers',
       filtres: [['statut', '==', 'actif']],
+      tri: [{ champ: '__name__' }],
+      ...(typeof depuis === 'string' && depuis ? { apres: [`dossiers/${depuis}`] } : {}),
       champs: [
         'numero',
         'referentId',
@@ -111,11 +146,13 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
         'creeLe',
         'alerteInactiviteLe',
       ],
-      limite: 10_000,
+      limite: PAGE_INACTIVITE,
     });
     const ecritures: Ecriture[] = [];
+    let dernierExamine: string | null = null;
     for (const d of actifs) {
       if (bilan.inactivite >= max) break;
+      dernierExamine = d.id;
       const x = d.donnees;
       const dernier = enMs(x.dernierContactLe) ?? enMs(x.ouvertLe) ?? enMs(x.creeLe);
       if (dernier === null || maintenant - dernier < jours * JOUR) continue;
@@ -137,6 +174,9 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
       bilan.inactivite++;
     }
     await valider(fs, ecritures);
+    // Page incomplète et plafond non atteint : tour terminé ; sinon reprise après le dernier dossier examiné.
+    const tourTermine = actifs.length < PAGE_INACTIVITE && bilan.inactivite < max;
+    curseurs.inactivite = tourTermine ? null : dernierExamine;
   });
 
   // 2. Expiration des pièces --------------------------------------------------------------------
@@ -151,18 +191,29 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
         ['dateExpiration', '>=', aujourdhui],
         ['dateExpiration', '<=', ajouterJours(aujourdhui, Math.max(...seuils))],
       ],
-      champs: ['dateExpiration', 'alertesEnvoyees'],
+      champs: ['dateExpiration', 'alertesEnvoyees', 'alertesPour'],
       limite: 1000,
     });
-    const dus: { doc: DocFs; dossierId: string; jours: number; seuils: number[] }[] = [];
+    const dus: {
+      doc: DocFs;
+      dossierId: string;
+      jours: number;
+      seuils: number[];
+      exp: string;
+      rearme: boolean;
+    }[] = [];
     for (const doc of docs) {
       if (dus.length >= max) break;
       const exp = doc.donnees.dateExpiration;
       if (typeof exp !== 'string') continue;
       const jours = ecartJours(aujourdhui, exp);
-      const envoyes = nombres(doc.donnees.alertesEnvoyees);
+      // Q-03 : pièce renouvelée (nouvelle date d'expiration) → alertes ré-armées.
+      const pour = doc.donnees.alertesPour;
+      const rearme = typeof pour === 'string' && pour !== exp;
+      const envoyes = rearme ? [] : nombres(doc.donnees.alertesEnvoyees);
       const s = seuils.filter((j) => jours <= j && !envoyes.includes(j));
-      if (s.length > 0) dus.push({ doc, dossierId: doc.chemin.split('/')[1]!, jours, seuils: s });
+      if (s.length > 0)
+        dus.push({ doc, dossierId: doc.chemin.split('/')[1]!, jours, seuils: s, exp, rearme });
     }
     if (dus.length === 0) return;
     const dossiers = await fs.lireLot([...new Set(dus.map((x) => `dossiers/${x.dossierId}`))]);
@@ -186,7 +237,10 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
       ecritures.push({
         type: 'modifier',
         chemin: x.doc.chemin,
-        champs: { alertesEnvoyees: ajouterAuTableau(...x.seuils) },
+        champs: {
+          alertesEnvoyees: x.rearme ? x.seuils : ajouterAuTableau(...x.seuils),
+          alertesPour: x.exp,
+        },
       });
       bilan.expirations++;
     }
@@ -198,13 +252,15 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
     const max = o.maxConsentements ?? 200;
     const expires = await fs.requete({
       collection: 'dossiers',
-      filtres: [['consentement.expireLe', '<', aujourdhui]],
+      filtres: [
+        ['consentement.statut', '==', 'valide'],
+        ['consentement.expireLe', '<', aujourdhui],
+      ],
       champs: ['numero', 'referentId', 'equipeIds', 'consentement'],
-      limite: 1000,
+      limite: max,
     });
     const ecritures: Ecriture[] = [];
     for (const d of expires) {
-      if (bilan.consentements >= max) break;
       if ((d.donnees.consentement as { statut?: unknown } | undefined)?.statut !== 'valide') continue;
       ecritures.push({ type: 'modifier', chemin: d.chemin, champs: { 'consentement.statut': 'expire' } });
       const dest = responsable(d);
@@ -225,25 +281,58 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
     await valider(fs, ecritures);
   });
 
-  // 4. Statistiques ------------------------------------------------------------------------------
-  if (o.statistiques !== false) {
-    await etape('statistiques', async () => {
-      await recalculerStatistiques(fs, maintenantDate);
-      bilan.statistiques = true;
-    });
-  }
+  await enregistrerEtapes(fs, 'quotidienne', etapes, maintenantDate, { suivi, curseurs }).catch(
+    () => undefined,
+  );
+  return bilan;
+}
 
-  // 5. Conservation (signalement uniquement) -------------------------------------------------------
+/** Recalcul des statistiques (déclencheur dédié : jusqu'à ≈ 40 sous-requêtes, Q-01 / Q-24). */
+export async function tacheStatistiques(env: Env, o: OptionsQuotidien = {}): Promise<BilanQuotidien> {
+  const maintenantDate = o.maintenant ?? new Date();
+  const fs = o.fs ?? firestoreServeur(env);
+  const bilan = bilanVide();
+  const etapes: Record<string, ResultatEtape> = {};
+  await executeur(bilan, etapes)('statistiques', async () => {
+    bilan.statistiques = (await recalculerStatistiques(fs, maintenantDate)).recalcule;
+  });
+  await enregistrerEtapes(fs, 'statistiques', etapes, maintenantDate).catch(() => undefined);
+  return bilan;
+}
+
+/** Conservation (signalement uniquement) et purges (Q-14). */
+export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promise<BilanQuotidien> {
+  const maintenantDate = o.maintenant ?? new Date();
+  const maintenant = maintenantDate.getTime();
+  const fs = o.fs ?? firestoreServeur(env);
+  const bilan = bilanVide();
+  const etapes: Record<string, ResultatEtape> = {};
+  const curseurs: Record<string, unknown> = {};
+  const [{ configs }, suivi] = await Promise.all([lireConfigs(fs, ['organisme']), lireSuivi(fs)]);
+  const aujourdhui = dateCivileFuseau(maintenantDate, configs.organisme.fuseauHoraire);
+  const etape = executeur(bilan, etapes);
+
+  // 4. Conservation (signalement uniquement) -------------------------------------------------------
   await etape('conservation', async () => {
     const max = o.maxConservation ?? 300;
+    const depuis = curseur(suivi, 'conservation');
     const echus = await fs.requete({
       collection: 'dossiers',
-      filtres: [['conservationJusquau', '<', aujourdhui]],
-      champs: ['statut', 'alerteConservationLe'],
-      limite: 2000,
+      filtres: [
+        ['statut', 'in', ['clos', 'archive']],
+        ['conservationJusquau', '<', aujourdhui],
+      ],
+      tri: [{ champ: 'conservationJusquau' }, { champ: '__name__' }],
+      ...(Array.isArray(depuis) && depuis.length === 2
+        ? { apres: [String(depuis[0]), `dossiers/${String(depuis[1])}`] }
+        : {}),
+      champs: ['statut', 'conservationJusquau', 'alerteConservationLe'],
+      limite: PAGE_CONSERVATION,
     });
+    const fin = echus.at(-1);
+    curseurs.conservation =
+      echus.length < PAGE_CONSERVATION || !fin ? null : [String(fin.donnees.conservationJusquau), fin.id];
     const aSignaler = echus
-      .filter((d) => ['clos', 'archive'].includes(String(d.donnees.statut)))
       .filter((d) => {
         const p = enMs(d.donnees.alerteConservationLe);
         return p === null || maintenant - p > 30 * JOUR;
@@ -277,21 +366,55 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
     await valider(fs, ecritures);
   });
 
-  // 6. Purge des compteurs de limitation expirés -----------------------------------------------
+  // 5. Purges (Q-14) ---------------------------------------------------------------------------------
+  const purger = async (q: Requete, passes: number): Promise<number> => {
+    let total = 0;
+    for (let p = 0; p < passes; p++) {
+      const lot = await fs.requete({ ...q, champs: ['__name__'] });
+      if (lot.length > 0) {
+        await fs.ecrireLotNonAtomique(lot.map((d): Ecriture => ({ type: 'supprimer', chemin: d.chemin })));
+      }
+      total += lot.length;
+      if (lot.length < (q.limite ?? 0)) break;
+    }
+    return total;
+  };
   await etape('limites', async () => {
-    const expires = await fs.requete({
-      collection: 'limites',
-      filtres: [['expireLe', '<', HorodatageFs.depuisMs(maintenant)]],
-      champs: ['__name__'],
-      limite: o.maxPurgeLimites ?? 400,
-    });
-    if (expires.length === 0) return;
-    await valider(
-      fs,
-      expires.map((d): Ecriture => ({ type: 'supprimer', chemin: d.chemin })),
+    bilan.limitesPurgees = await purger(
+      {
+        collection: 'limites',
+        filtres: [['expireLe', '<', HorodatageFs.depuisMs(maintenant)]],
+        limite: o.maxPurgeLimites ?? 400,
+      },
+      3,
     );
-    bilan.limitesPurgees = expires.length;
+  });
+  await etape('notifications', async () => {
+    bilan.notificationsPurgees = await purger(
+      {
+        collection: 'notifications',
+        filtres: [
+          ['lu', '==', true],
+          ['creeLe', '<', HorodatageFs.depuisMs(maintenant - PURGE_NOTIFICATIONS_JOURS * JOUR)],
+        ],
+        limite: 400,
+      },
+      1,
+    );
+  });
+  await etape('courriels', async () => {
+    bilan.courrielsPurges = await purger(
+      {
+        collection: 'courriels',
+        filtres: [['creeLe', '<', HorodatageFs.depuisMs(maintenant - PURGE_COURRIELS_JOURS * JOUR)]],
+        limite: 400,
+      },
+      1,
+    );
   });
 
+  await enregistrerEtapes(fs, 'entretien', etapes, maintenantDate, { suivi, curseurs }).catch(
+    () => undefined,
+  );
   return bilan;
 }

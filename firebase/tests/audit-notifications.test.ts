@@ -21,6 +21,7 @@ import {
   bd,
   environnementDeTest,
   ko,
+  nomProfil,
   nouvelAudit,
   ok,
   sansRegles,
@@ -35,19 +36,49 @@ describe.skipIf(!SOUS_EMULATEUR)('audit et notifications', () => {
     const journaliser = (a: CleActeur, o: Record<string, unknown> = {}, id = 'n') =>
       setDoc(doc(bd(t.env, a), `audit/${id}`), nouvelAudit(ACTEURS[a].uid, ACTEURS[a].role, o));
 
-    it.each<CleActeur>(['superadmin', 'adminZero', 'intervenant', 'accueil', 'benevole', 'beneficiaire'])(
+    it.each<CleActeur>(['superadmin', 'adminZero', 'intervenant', 'accueil', 'benevole'])(
       '%s crée une entrée valide',
       async (a) => {
         await ok(journaliser(a));
       },
     );
 
+    // S-05 : le bénéficiaire ne journalise que ses propres actions de portail (dépôt, message, profil).
+    it('bénéficiaire : actions de portail sur SON dossier ou SON compte seulement', async () => {
+      const benef = (o: Record<string, unknown>, id: string) =>
+        setDoc(doc(bd(t.env, 'beneficiaire'), `audit/${id}`), nouvelAudit('benef', 'beneficiaire', o));
+      await ok(benef({ action: 'creation', cible: { type: 'document', id: 'x', dossierId: 'D1' } }, 'b1'));
+      await ok(benef({ action: 'creation', cible: { type: 'message', id: 'x', dossierId: 'D1' } }, 'b2'));
+      await ok(benef({ action: 'modification', cible: { type: 'utilisateur', id: 'benef' } }, 'b3'));
+      await ok(
+        benef({ action: 'modification', cible: { type: 'consentement', id: 'c', dossierId: 'D1' } }, 'b4'),
+      );
+      await ko(benef({ action: 'lecture' }, 'b5'));
+      // S-29 : export de SES données (droit d'accès), jamais pour un autre dossier.
+      await ok(benef({ action: 'export', cible: { type: 'droits', dossierId: 'D1' } }, 'b9'));
+      await ko(benef({ action: 'export', cible: { type: 'droits', dossierId: 'D2' } }, 'b10'));
+      await ko(benef({ action: 'export', cible: { type: 'dossier', id: 'D1', dossierId: 'D1' } }, 'b11'));
+      await ko(benef({ action: 'creation', cible: { type: 'document', id: 'x', dossierId: 'D2' } }, 'b6'));
+      await ko(benef({ action: 'modification', cible: { type: 'utilisateur', id: 'superadmin' } }, 'b7'));
+      await ko(benef({ action: 'effacement', cible: { type: 'utilisateur', id: 'benef' } }, 'b8'));
+    });
+
+    // S-05 : entrée forgée (action réservée au serveur, cible hors liste, nom d'acteur usurpé).
+    it('entrée forgée refusée : actions serveur, cible inconnue, acteurNom usurpé', async () => {
+      for (const action of ['connexion', 'permission', 'configuration', 'ari', 'effacement']) {
+        await ko(journaliser('superadmin', { action }, `f-${action}`));
+      }
+      await ko(journaliser('intervenant', { cible: { type: 'export' } }, 'f1'));
+      await ko(journaliser('intervenant', { acteurNom: 'Superadmin' }, 'f2'));
+      await ko(journaliser('benevole', { action: 'export', cible: { type: 'dossier' } }, 'f3'));
+    });
+
     it('création minimale et complète (acteurNom, details) acceptées', async () => {
-      await ok(journaliser('intervenant', { cible: { type: 'export' } }, 'min'));
+      await ok(journaliser('intervenant', { cible: { type: 'statistiques' } }, 'min'));
       await ok(
         journaliser(
           'intervenant',
-          { acteurNom: 'Intervenant', details: 'Export PDF', action: 'export' },
+          { acteurNom: nomProfil('interv-equipe'), details: 'Export PDF', action: 'export' },
           'max',
         ),
       );
@@ -149,7 +180,8 @@ describe.skipIf(!SOUS_EMULATEUR)('audit et notifications', () => {
 
     it('création : personnel, champs stricts', async () => {
       await ok(setDoc(doc(bd(t.env, 'intervenant'), 'notifications/a'), notification()));
-      await ok(
+      // S-06 (test négatif de l'audit) : le bénévole ne notifie personne.
+      await ko(
         setDoc(
           doc(bd(t.env, 'benevole'), 'notifications/b'),
           notification({ destinataireId: 'admin-etendu', emetteurId: 'benevole' }),
@@ -177,6 +209,59 @@ describe.skipIf(!SOUS_EMULATEUR)('audit et notifications', () => {
           notification({ creeLe: Timestamp.fromMillis(0) }),
         ),
       );
+    });
+
+    // S-06 (test négatif de l'audit) : lien avec barre oblique inverse, espaces ou contrôles.
+    it('lien : chemin interne strict (ni barre oblique inverse, ni espace, ni caractère de contrôle)', async () => {
+      const db = bd(t.env, 'intervenant');
+      for (const lien of ['/\\hameconnage.test', '/a\\b', '/a b', '/a\u0007', '/a\u0085', 'taches', '//x']) {
+        await ko(setDoc(doc(db, 'notifications/l'), notification({ lien })));
+      }
+      await ok(
+        setDoc(doc(db, 'notifications/l1'), notification({ lien: '/dossiers/fiche?id=D1&onglet=notes' })),
+      );
+      await ok(setDoc(doc(db, 'notifications/l2'), notification({ lien: '/' })));
+    });
+
+    // S-06 : le destinataire doit être lié à l'émetteur selon le type.
+    it('destinataire hors périmètre ou type réservé à l’API : refusés', async () => {
+      const db = bd(t.env, 'intervenant');
+      // Tâche : destinataire membre actif du personnel seulement.
+      await ko(setDoc(doc(db, 'notifications/p1'), notification({ destinataireId: 'benef' })));
+      await ko(setDoc(doc(db, 'notifications/p2'), notification({ destinataireId: 'interv-inactif' })));
+      await ko(setDoc(doc(db, 'notifications/p3'), notification({ destinataireId: 'inconnu' })));
+      await ko(setDoc(doc(db, 'notifications/p4'), notification({ dossierId: 'D1' })));
+      // Types réservés à l'API.
+      for (const type of ['inactivite', 'rappel_rdv', 'consentement', 'systeme']) {
+        await ko(setDoc(doc(db, 'notifications/p5'), notification({ type })));
+      }
+      // Liés à un dossier : destinataire dans l'équipe (rdv_manque, pre_dossier) ou titulaire (message).
+      const lie = (o: Record<string, unknown>) =>
+        notification({ type: 'rdv_manque', dossierId: 'D1', destinataireId: 'interv-equipe2', ...o });
+      await ok(setDoc(doc(db, 'notifications/q1'), lie({})));
+      await ko(setDoc(doc(db, 'notifications/q2'), lie({ destinataireId: 'interv-hors' })));
+      await ko(setDoc(doc(db, 'notifications/q3'), lie({ dossierId: 'D2' })));
+      await ko(setDoc(doc(db, 'notifications/q4'), lie({ type: 'message', destinataireId: 'benef-autre' })));
+      await ko(
+        setDoc(
+          doc(db, 'notifications/q5'),
+          lie({ type: 'echeance_document', destinataireId: 'interv-equipe2' }),
+        ),
+      );
+      await ok(
+        setDoc(doc(db, 'notifications/q6'), lie({ type: 'echeance_document', destinataireId: 'benef' })),
+      );
+      // Intervenant hors équipe : pas de message au titulaire d'un dossier qui n'est pas le sien.
+      await ko(
+        setDoc(
+          doc(bd(t.env, 'intervenantHors'), 'notifications/q7'),
+          lie({ type: 'message', destinataireId: 'benef', emetteurId: 'interv-hors' }),
+        ),
+      );
+      // Accueil : pré-dossier vers le référent ; pas de tâche.
+      const acc = bd(t.env, 'accueil');
+      await ok(setDoc(doc(acc, 'notifications/q8'), lie({ type: 'pre_dossier', emetteurId: 'accueil' })));
+      await ko(setDoc(doc(acc, 'notifications/q9'), notification({ emetteurId: 'accueil' })));
     });
 
     it('emetteurId obligatoire et égal à l’appelant', async () => {

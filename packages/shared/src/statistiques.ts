@@ -85,6 +85,8 @@ export interface StatistiquesGlobales {
     priseEnChargeParUrgenceJours: Record<CleUrgenceStat, number | null>;
     /** Nombre de dossiers dont le délai est connu. */
     echantillon: number;
+    /** Effectif de chaque délai par urgence (Q-18) ; un délai calculé sur moins de 5 dossiers vaut `null`. */
+    echantillonParUrgence?: Record<CleUrgenceStat, number>;
   };
   orientations: {
     total: number;
@@ -102,6 +104,11 @@ export interface StatistiquesGlobales {
   mensuel: MoisActivite[];
   motifsCloture: Record<MotifCloture, number>;
   indicateurs: Record<Indicateur, EvolutionIndicateur>;
+  /**
+   * Vrai si au moins une lecture a atteint sa borne : les chiffres sont alors un minorant (jamais une
+   * troncature silencieuse, Q-01).
+   */
+  partiel?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +141,20 @@ export interface EntreesStatistiques {
   equipe?: readonly { uid: string; nom: string; role?: string; actif?: boolean }[];
   /** Instant de référence (défaut : maintenant). */
   maintenant?: Date;
+  /** Fuseau de l'organisme pour le découpage mensuel (Q-19) ; défaut : fuseau local. */
+  fuseau?: string;
+  /**
+   * Compteurs exacts obtenus par agrégation côté serveur (`runAggregationQuery`) : prioritaires sur les
+   * décomptes faits à partir des listes, qui peuvent alors être bornées à une période (Q-01).
+   */
+  comptes?: {
+    dossiersParStatut?: Partial<Record<StatutDossier, number>>;
+    motifsCloture?: Partial<Record<MotifCloture, number>>;
+    rendezVousParStatut?: Partial<Record<StatutRendezVous, number>>;
+    orientationsParStatut?: Partial<Record<StatutOrientation, number>>;
+  };
+  /** Reporté tel quel dans le résultat (voir `StatistiquesGlobales.partiel`). */
+  partiel?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +174,20 @@ const arrondir = (v: number | null, decimales = 1): number | null =>
 const pourcentage = (num: number, den: number): number | null =>
   den === 0 ? null : arrondir((num / den) * 100);
 
-const cleMois = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const cleMoisLocale = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+/** `AAAA-MM` de l'instant dans le fuseau donné (Q-19) ; fuseau local à défaut. */
+function fabriqueCleMois(fuseau?: string): (d: Date) => string {
+  if (!fuseau) return cleMoisLocale;
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone: fuseau, year: 'numeric', month: '2-digit' });
+  return (d) => {
+    const p = f.formatToParts(d);
+    return `${p.find((x) => x.type === 'year')?.value}-${p.find((x) => x.type === 'month')?.value}`;
+  };
+}
+
+/** Écart minimal entre création et ouverture pour entrer dans le délai de prise en charge (Q-17). */
+export const DELAI_MINIMAL_PRISE_EN_CHARGE_MS = 60_000;
 
 const STATUTS_FILE_ACTIVE: readonly StatutDossier[] = ['actif', 'en_attente'];
 const JOUR_MS = 86_400_000;
@@ -163,6 +197,8 @@ const CLES_URGENCE: readonly CleUrgenceStat[] = [...URGENCES, 'non_evaluee'];
 export function calculerStatistiques(entrees: EntreesStatistiques): StatistiquesGlobales {
   const maintenant = entrees.maintenant ?? new Date();
   const dossiers = entrees.dossiers;
+  const cleMois = fabriqueCleMois(entrees.fuseau);
+  const comptes = entrees.comptes;
 
   // --- Dossiers ---------------------------------------------------------------
   const parStatut = compteurs(STATUTS_DOSSIER);
@@ -175,9 +211,11 @@ export function calculerStatistiques(entrees: EntreesStatistiques): Statistiques
 
   // 12 derniers mois
   const mois: MoisActivite[] = [];
+  const [anCourant, moisCourant] = cleMois(maintenant).split('-').map(Number) as [number, number];
   for (let i = 11; i >= 0; i--) {
+    const d = new Date(Date.UTC(anCourant, moisCourant - 1 - i, 1));
     mois.push({
-      mois: cleMois(new Date(maintenant.getFullYear(), maintenant.getMonth() - i, 1)),
+      mois: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`,
       ouvertures: 0,
       clotures: 0,
     });
@@ -195,7 +233,8 @@ export function calculerStatistiques(entrees: EntreesStatistiques): Statistiques
 
     const cree = instantEnMs(d.creeLe);
     const ouvert = instantEnMs(d.ouvertLe ?? null);
-    if (cree !== null && ouvert !== null && ouvert >= cree) {
+    // Q-17 : un dossier ouvert dès sa création par le personnel (délai nul) n'est pas une prise en charge.
+    if (cree !== null && ouvert !== null && ouvert - cree >= DELAI_MINIMAL_PRISE_EN_CHARGE_MS) {
       const jours = (ouvert - cree) / JOUR_MS;
       delais.push(jours);
       delaisParUrgence.get(urgence)?.push(jours);
@@ -232,6 +271,11 @@ export function calculerStatistiques(entrees: EntreesStatistiques): Statistiques
   for (const o of entrees.orientations ?? []) orientationsParStatut[o.statut]++;
   const rdvParStatut = compteurs(STATUTS_RDV);
   for (const r of entrees.rendezVous ?? []) rdvParStatut[r.statut]++;
+  if (comptes?.dossiersParStatut) Object.assign(parStatut, comptes.dossiersParStatut);
+  if (comptes?.motifsCloture) Object.assign(motifsCloture, comptes.motifsCloture);
+  if (comptes?.rendezVousParStatut) Object.assign(rdvParStatut, comptes.rendezVousParStatut);
+  if (comptes?.orientationsParStatut) Object.assign(orientationsParStatut, comptes.orientationsParStatut);
+  const somme = (r: Record<string, number>): number => Object.values(r).reduce((a, b) => a + b, 0);
 
   // --- Indicateurs d'évolution -------------------------------------------
   const evalsParDossier = new Map<string, { t: number; ind: Partial<Record<Indicateur, number>> }[]>();
@@ -271,17 +315,31 @@ export function calculerStatistiques(entrees: EntreesStatistiques): Statistiques
 
   return {
     genereLe: maintenant.toISOString(),
-    dossiers: { total: dossiers.length, parStatut, parDomaine, parUrgence },
+    dossiers: {
+      total: comptes?.dossiersParStatut ? somme(parStatut) : dossiers.length,
+      parStatut,
+      parDomaine,
+      parUrgence,
+    },
     fileActive,
     delais: {
       priseEnChargeMoyenJours: arrondir(moyenne(delais)),
+      // Q-18 / S-24 : un délai moyen calculé sur moins de SEUIL dossiers n'est pas stocké.
       priseEnChargeParUrgenceJours: Object.fromEntries(
-        CLES_URGENCE.map((u) => [u, arrondir(moyenne(delaisParUrgence.get(u) ?? []))]),
+        CLES_URGENCE.map((u) => {
+          const v = delaisParUrgence.get(u) ?? [];
+          return [u, v.length < SEUIL_PETITS_EFFECTIFS ? null : arrondir(moyenne(v))];
+        }),
       ) as Record<CleUrgenceStat, number | null>,
       echantillon: delais.length,
+      echantillonParUrgence: Object.fromEntries(
+        CLES_URGENCE.map((u) => [u, delaisParUrgence.get(u)?.length ?? 0]),
+      ) as Record<CleUrgenceStat, number>,
     },
     orientations: {
-      total: entrees.orientations?.length ?? 0,
+      total: comptes?.orientationsParStatut
+        ? somme(orientationsParStatut)
+        : (entrees.orientations?.length ?? 0),
       parStatut: orientationsParStatut,
       tauxReussite: pourcentage(
         orientationsParStatut.acceptee,
@@ -289,13 +347,14 @@ export function calculerStatistiques(entrees: EntreesStatistiques): Statistiques
       ),
     },
     rendezVous: {
-      total: entrees.rendezVous?.length ?? 0,
+      total: comptes?.rendezVousParStatut ? somme(rdvParStatut) : (entrees.rendezVous?.length ?? 0),
       parStatut: rdvParStatut,
       tauxAbsence: pourcentage(rdvParStatut.manque, rdvParStatut.realise + rdvParStatut.manque),
     },
     mensuel: mois,
     motifsCloture,
     indicateurs,
+    ...(entrees.partiel ? { partiel: true } : {}),
   };
 }
 

@@ -26,7 +26,8 @@ import { appelApi, ErreurApi } from '@/lib/api';
 
 /**
  * Création (ou liaison) du compte du portail bénéficiaire : `POST /api/portail/acces`.
- * Sans envoi de courriel, le lien de définition du mot de passe est affiché pour être remis en main propre.
+ * Le lien de définition du mot de passe n'est affiché qu'en développement (émulateur) ; en production il
+ * part uniquement par courriel.
  */
 export function DialogueAccesPortail({
   dossier,
@@ -98,8 +99,8 @@ function Contenu({ dossier, fermer }: { dossier: DossierAvecId; fermer: () => vo
           {resultat.existant
             ? 'Le compte existant a été lié à ce dossier.'
             : resultat.courrielEnvoye
-              ? 'Une invitation a été envoyée par courriel.'
-              : 'Le compte a été créé. Aucun courriel n’a été envoyé.'}
+              ? `Un courriel a été envoyé à ${courriel}.`
+              : 'Le compte a été créé. Aucun courriel n’a été envoyé : envoyez l’invitation plus tard depuis la gestion des comptes.'}
         </p>
         {resultat.lienMotDePasse && !resultat.courrielEnvoye && (
           <div className="grid gap-2">
@@ -172,7 +173,7 @@ function Contenu({ dossier, fermer }: { dossier: DossierAvecId; fermer: () => vo
           className="mt-0.5"
         />
         <Label htmlFor="invitation-portail" className="leading-snug font-normal">
-          Envoyer l’invitation par courriel (sinon, un lien à remettre en main propre est affiché)
+          Envoyer l’invitation par courriel (le lien n’est jamais affiché à l’écran)
         </Label>
       </div>
       <DialogFooter>

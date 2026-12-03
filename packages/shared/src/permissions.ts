@@ -149,6 +149,24 @@ export function permissionsEffectives(acteur: Acteur): Permissions {
   };
 }
 
+/**
+ * S-07 : l'acteur peut-il lire TOUT l'agenda (requête `rendezVous` sans filtre) ? Superadmin, accueil,
+ * admin `dossiers ≥ 1`, intervenant si `partageEquipeBase`. Sinon, les requêtes doivent être filtrées par
+ * `intervenantIds array-contains uid` (ou par `dossierId` d'un dossier de son équipe) — firebase/REQUETES.md.
+ */
+export function lectureAgendaComplete(
+  acteur: Acteur,
+  config?: { securite?: { partageEquipeBase?: boolean } },
+): boolean {
+  if (!acteur.actif) return false;
+  if (acteur.role === 'superadmin' || acteur.role === 'accueil') return true;
+  if (acteur.role === 'admin') return permissionsEffectives(acteur).dossiers >= 1;
+  if (acteur.role === 'intervenant') {
+    return config?.securite?.partageEquipeBase ?? DEFAUT_CONFIG_SECURITE.partageEquipeBase;
+  }
+  return false;
+}
+
 /** Convertit un instant (Date, millisecondes ou Horodatage) en millisecondes. */
 export function enMillisecondes(v: InstantComparable): number {
   if (v instanceof Date) return v.getTime();
@@ -320,8 +338,10 @@ export function peut(acteur: Acteur, capacite: Capacite, contexte: ContextePermi
       if (role === 'beneficiaire' || role === 'benevole') return false;
       if (note?.confidentialite === 'confidentielle') {
         // Le cercle n'ouvre l'accès qu'aux profils cliniques (jamais à l'accueil) — aligné sur les règles Firestore.
-        if (note.auteurId === uid || note.cercle.includes(uid)) {
-          return role === 'intervenant' || (role === 'admin' && p.notes >= 1);
+        // S-08 : l'intervenant du cercle doit aussi être de l'équipe actuelle du dossier (ou l'auteur).
+        if (note.cercle.includes(uid)) {
+          if (role === 'intervenant') return equipe || note.auteurId === uid;
+          return role === 'admin' && p.notes >= 1;
         }
         return role === 'admin' && p.notes === 3;
       }
@@ -334,11 +354,13 @@ export function peut(acteur: Acteur, capacite: Capacite, contexte: ContextePermi
       if (role === 'beneficiaire' || role === 'benevole') return false;
       const note = ctx.note;
       if (note) {
-        // Modification d'une note existante : l'auteur seul, dans les 24 h.
+        // Modification d'une note existante : l'auteur seul, toujours habilité à écrire, strictement moins de
+        // DELAI_MODIFICATION_NOTE_HEURES après la création (Q-26 : même borne que les règles Firestore).
         if (note.auteurId !== uid) return false;
+        if (role === 'admin' ? p.notes < 2 : !(role === 'intervenant' && equipe)) return false;
         if (note.creeLe == null) return true;
         const maintenant = enMillisecondes(ctx.maintenant ?? Date.now());
-        return maintenant - enMillisecondes(note.creeLe) <= DELAI_MODIFICATION_NOTE_HEURES * 3600 * 1000;
+        return maintenant - enMillisecondes(note.creeLe) < DELAI_MODIFICATION_NOTE_HEURES * 3600 * 1000;
       }
       if (role === 'admin') return p.notes >= 2;
       if (role === 'intervenant') return equipe;

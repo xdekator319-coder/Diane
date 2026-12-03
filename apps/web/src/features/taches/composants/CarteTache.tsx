@@ -34,7 +34,7 @@ export function CarteTache({ tache, aujourdhui, masquerAssignes, onOuvrir }: Car
         type="button"
         onClick={() => onOuvrir(tache)}
         className={cn(
-          'bg-card hover:bg-muted/50 focus-visible:ring-ring/50 flex w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none focus-visible:ring-3',
+          'bg-card hover:bg-muted/50 focus-visible:ring-ring flex w-full flex-col gap-2 rounded-xl border p-4 text-left outline-none focus-visible:ring-3',
           tache.statut === 'annulee' && 'opacity-70',
         )}
       >

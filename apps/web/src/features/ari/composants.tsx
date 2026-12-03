@@ -23,7 +23,7 @@ export function RenduMarkdown({ texte, className }: { texte: string; className?:
   return (
     <div
       className={cn(
-        'space-y-2 break-words [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:font-semibold [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_table]:w-full [&_td]:border [&_td]:px-1 [&_th]:border [&_th]:px-1 [&_ul]:list-disc [&_ul]:pl-5',
+        'space-y-2 break-words [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:font-semibold [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_table]:w-full [&_td]:border [&_td]:px-1 [&_th]:border [&_th]:px-1 [&_ul]:list-disc [&_ul]:pl-5',
         className,
       )}
     >
@@ -33,11 +33,20 @@ export function RenduMarkdown({ texte, className }: { texte: string; className?:
         disallowedElements={['img']}
         unwrapDisallowed
         components={{
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer nofollow">
-              {children}
-            </a>
-          ),
+          // S-34 : jamais de lien cliquable (une réponse peut être influencée par un contenu piégé du dossier).
+          // Le texte reste lisible ; l'adresse est affichée en clair, à vérifier avant de la recopier.
+          a: ({ href, children }) => {
+            const texte = typeof children === 'string' ? children : null;
+            const adresse = href && href !== texte && href !== `mailto:${texte}` ? href : null;
+            return (
+              <span data-lien-desactive="">
+                {children}
+                {adresse && (
+                  <span className="text-muted-foreground break-all"> [adresse non vérifiée : {adresse}]</span>
+                )}
+              </span>
+            );
+          },
         }}
       >
         {texte}

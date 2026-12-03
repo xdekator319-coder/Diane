@@ -11,6 +11,7 @@ import {
   lienConnexion,
   modeActivation2fa,
   normaliserChemin,
+  planVerrouillage,
 } from './redirections';
 
 describe('chemins', () => {
@@ -225,11 +226,28 @@ describe('decisionRacine', () => {
 
 describe('doitVerrouiller', () => {
   const t0 = 1_000_000;
-  it('verrouille après le délai, en ligne seulement', () => {
+  it('verrouille après le délai, en ligne comme hors ligne (S-14)', () => {
     const entree = { derniereActivite: t0, maintenant: t0 + 30 * 60_000, delaiMinutes: 30 };
-    expect(doitVerrouiller({ ...entree, enLigne: true })).toBe(true);
-    expect(doitVerrouiller({ ...entree, enLigne: false })).toBe(false);
-    expect(doitVerrouiller({ ...entree, maintenant: t0 + 29 * 60_000, enLigne: true })).toBe(false);
-    expect(doitVerrouiller({ ...entree, delaiMinutes: 0, enLigne: true })).toBe(false);
+    expect(doitVerrouiller(entree)).toBe(true);
+    expect(doitVerrouiller({ ...entree, maintenant: t0 + 29 * 60_000 })).toBe(false);
+    expect(doitVerrouiller({ ...entree, delaiMinutes: 0 })).toBe(false);
+  });
+});
+
+describe('planVerrouillage', () => {
+  it('purge le cache et la file quand rien n’attend', () => {
+    expect(planVerrouillage({ ecrituresEnAttente: false, fileNonVide: false })).toEqual({
+      purgerCache: true,
+      purgerFile: true,
+    });
+  });
+  it('conserve le cache tant que des écritures attendent la synchronisation', () => {
+    expect(planVerrouillage({ ecrituresEnAttente: true, fileNonVide: false }).purgerCache).toBe(false);
+  });
+  it('conserve la file chiffrée tant qu’elle contient des fichiers', () => {
+    expect(planVerrouillage({ ecrituresEnAttente: false, fileNonVide: true })).toEqual({
+      purgerCache: true,
+      purgerFile: false,
+    });
   });
 });

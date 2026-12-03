@@ -70,3 +70,44 @@ describe('pages de la PWA (CSP à nonce)', () => {
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
   });
 });
+
+describe('durcissements des pages (S-20, S-21, S-36)', () => {
+  it('S-21 : connect-src limité aux hôtes Firebase exacts (aucun joker)', async () => {
+    const sim = new Simulateur().installer();
+    sim.pages.set('/', ['text/html; charset=utf-8', HTML]);
+    const res = await worker.fetch(new Request('https://diane.exemple.test/'), await sim.env(), ctx);
+    const connect = /connect-src ([^;]+)/.exec(res.headers.get('content-security-policy')!)![1]!;
+    expect(connect.split(' ').sort()).toEqual(
+      [
+        "'self'",
+        'https://firestore.googleapis.com',
+        'https://identitytoolkit.googleapis.com',
+        'https://securetoken.googleapis.com',
+      ].sort(),
+    );
+    expect(connect).not.toContain('*');
+  });
+
+  it('S-36 : ENVIRONMENT=dev sur un hôte public → 503 (pages et API) ; local → servi', async () => {
+    const sim = new Simulateur().installer();
+    sim.pages.set('/', ['text/html; charset=utf-8', HTML]);
+    const env = await sim.env({ ENVIRONMENT: 'dev' });
+    for (const url of ['https://diane.exemple.test/', 'https://diane.exemple.test/api/sante']) {
+      expect((await worker.fetch(new Request(url), env, ctx)).status).toBe(503);
+    }
+    expect((await worker.fetch(new Request('http://localhost:8787/'), env, ctx)).status).toBe(200);
+  });
+
+  it('S-20 : _headers pose les en-têtes de base sur les fichiers statiques servis directement', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { dirname, join } = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const { ENTETES_SECURITE_BASE } = await import('../src/lib/securite');
+    const contenu = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '../../web/public/_headers'),
+      'utf8',
+    );
+    expect(contenu).toMatch(/^\/\*$/m);
+    for (const [k, v] of Object.entries(ENTETES_SECURITE_BASE)) expect(contenu).toContain(`${k}: ${v}`);
+  });
+});

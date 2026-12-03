@@ -33,7 +33,7 @@ export function ProcedureCloture({ dossier, droits }: { dossier: DossierAvecId; 
     () => (droits.lireSensible ? refs.evaluations(dossier.id) : null),
     [droits.lireSensible, dossier.id],
   );
-  const { donnees: evaluations, chargement } = useCollection(requete);
+  const { donnees: evaluations, chargement, erreur } = useCollection(requete);
   const [evaluationOuverte, setEvaluationOuverte] = useState(false);
   const finale: AvecId<Evaluation> | null = useMemo(
     () => evaluations.filter((e) => e.type === 'finale').sort((a, b) => ms(b.date) - ms(a.date))[0] ?? null,
@@ -93,6 +93,11 @@ export function ProcedureCloture({ dossier, droits }: { dossier: DossierAvecId; 
             </p>
           ) : chargement ? (
             <p className="text-muted-foreground text-sm">Chargement des évaluations…</p>
+          ) : erreur ? (
+            // Q-32 : ne pas conclure « aucune évaluation finale » sur un échec de lecture (risque de doublon).
+            <p className="text-destructive text-sm" role="status">
+              Les évaluations n’ont pas pu être vérifiées : {erreur.message}
+            </p>
           ) : finale ? (
             <p className="text-sm">Évaluation finale du {formaterDate(finale.date)} enregistrée.</p>
           ) : (
@@ -101,7 +106,7 @@ export function ProcedureCloture({ dossier, droits }: { dossier: DossierAvecId; 
               d’évolution) avant de clore le dossier.
             </p>
           )}
-          {droits.ecrireSensible && !finale && !chargement && (
+          {droits.ecrireSensible && !finale && !chargement && !erreur && (
             <Button
               variant="outline"
               className="min-h-11 md:min-h-8"

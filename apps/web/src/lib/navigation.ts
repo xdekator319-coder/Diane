@@ -246,7 +246,8 @@ export const ROUTES_PORTAIL: EntreeRoute[] = [
     href: '/portail/documents/',
     libelle: 'Documents',
     icone: FileTextIcon,
-    autorise: (ctx) => !!ctx.dossierId && moduleActif(ctx, 'depotPieces'),
+    // Consultation des documents partagés : indépendante du module de dépôt (Q-27).
+    autorise: (ctx) => !!ctx.dossierId,
     section: 'principal',
     prioriteMobile: 4,
   },
@@ -259,6 +260,14 @@ export const ROUTES_PORTAIL: EntreeRoute[] = [
     prioriteMobile: 4,
   },
   { href: '/portail/profil/', libelle: 'Mon profil', icone: UserIcon, autorise: () => true, section: null },
+  // Atteint par la cloche de l'en-tête.
+  {
+    href: '/portail/notifications/',
+    libelle: 'Notifications',
+    icone: BellIcon,
+    autorise: () => true,
+    section: null,
+  },
 ];
 
 /** Route la plus spécifique correspondant au chemin (ou `null`). */

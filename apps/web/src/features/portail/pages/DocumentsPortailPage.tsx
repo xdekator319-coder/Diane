@@ -43,7 +43,10 @@ export default function DocumentsPortailPage() {
   const pieces = useMemo(() => classerPieces(documents.donnees), [documents.donnees]);
   const aRefaire = pieces.envoyees.filter((p) => p.statut === 'refuse');
 
-  if (!dossierId || !uid || !modules.depotPieces.actif) {
+  // Q-27 : consulter les documents partagés ne dépend pas du module de dépôt (seul l'envoi en dépend).
+  const depotActif = modules.depotPieces.actif;
+
+  if (!dossierId || !uid) {
     return <AccesRefuse retour={{ href: '/portail/', libelle: 'Retour à mon espace' }} />;
   }
 
@@ -58,8 +61,21 @@ export default function DocumentsPortailPage() {
     <>
       <EnTetePage
         titre="Mes documents"
-        description="Envoyez les documents demandés par votre équipe et suivez leur vérification."
+        description={
+          depotActif
+            ? 'Envoyez les documents demandés par votre équipe et suivez leur vérification.'
+            : 'Consultez les documents partagés par votre équipe.'
+        }
       />
+      {!depotActif && (
+        <Alert className="mb-4">
+          <AlertTitle>L’envoi de documents en ligne est fermé pour le moment</AlertTitle>
+          <AlertDescription>
+            Apportez les documents demandés à votre équipe, ou envoyez-les plus tard quand l’envoi sera
+            rouvert.
+          </AlertDescription>
+        </Alert>
+      )}
       {documents.chargement ? (
         <Chargement libelle="Chargement de vos documents…" />
       ) : documents.erreur ? (
@@ -79,41 +95,51 @@ export default function DocumentsPortailPage() {
               <ul className="space-y-3">
                 {aRefaire.map((p) => (
                   <CartePiece key={p.id} piece={p} attention>
-                    <EnvoiDocument
-                      libelleOuvrir="Envoyer un nouveau document"
-                      onEnvoyer={(f) => fournir(p, f)}
-                    />
+                    {depotActif && (
+                      <EnvoiDocument
+                        libelleOuvrir="Envoyer un nouveau document"
+                        onEnvoyer={(f) => fournir(p, f)}
+                      />
+                    )}
                   </CartePiece>
                 ))}
                 {pieces.aFournir.map((p) => (
                   <CartePiece key={p.id} piece={p}>
-                    <EnvoiDocument libelleOuvrir="Fournir ce document" onEnvoyer={(f) => fournir(p, f)} />
+                    {depotActif && (
+                      <EnvoiDocument libelleOuvrir="Fournir ce document" onEnvoyer={(f) => fournir(p, f)} />
+                    )}
                   </CartePiece>
                 ))}
                 {pieces.inacheves.map((p) => (
                   <CartePiece
                     key={p.id}
                     piece={p}
-                    note="L’envoi n’a pas été terminé. Choisissez de nouveau le fichier."
+                    note={
+                      depotActif
+                        ? 'L’envoi n’a pas été terminé. Choisissez de nouveau le fichier.'
+                        : undefined
+                    }
                   >
-                    <EnvoiDocument libelleOuvrir="Terminer l’envoi" onEnvoyer={(f) => fournir(p, f)} />
+                    {depotActif && (
+                      <EnvoiDocument libelleOuvrir="Terminer l’envoi" onEnvoyer={(f) => fournir(p, f)} />
+                    )}
                   </CartePiece>
                 ))}
               </ul>
             )}
           </section>
 
-          <DepotLibre uid={uid} dossierId={dossierId} />
+          {depotActif && <DepotLibre uid={uid} dossierId={dossierId} />}
 
           <section aria-labelledby="titre-envoyes" className="space-y-3">
             <h2 id="titre-envoyes" className="text-xl font-semibold">
-              Documents envoyés
+              Documents envoyés et partagés
             </h2>
             {pieces.envoyees.length === 0 ? (
               <EtatVide
                 icone={FileTextIcon}
                 titre="Aucun document pour l’instant"
-                description="Les documents que vous envoyez apparaîtront ici."
+                description="Les documents que vous envoyez ou que votre équipe partage apparaîtront ici."
               />
             ) : (
               <ul className="space-y-3">
@@ -142,7 +168,7 @@ function CartePiece({
   attention?: boolean;
   afficherEtat?: boolean;
   note?: string;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const { motif, description } = separerMotifRefus(piece);
   const etat = etatPiece(piece);

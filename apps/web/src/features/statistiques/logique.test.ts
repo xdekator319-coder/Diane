@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   celluleCsv,
+  masquerSerie,
+  MENTION_MASQUE_COMPLEMENTAIRE,
   construireFeuilles,
   construireTableaux,
   droitsStatistiques,
@@ -11,6 +13,7 @@ import {
   indicateursCles,
   libelleMois,
   libellePeriode,
+  libellePeriodeExport,
   MENTION_EFFECTIF_INSUFFISANT,
   neutraliserFormule,
   nomFeuille,
@@ -155,6 +158,18 @@ describe('séries', () => {
   });
 });
 
+describe('masquerSerie', () => {
+  it('une seule cellule masquée : la plus petite autre cellule non nulle l’est aussi', () => {
+    expect(masquerSerie([7, 2, 0, 12])).toEqual([MENTION_MASQUE_COMPLEMENTAIRE, '< 5', 0, 12]);
+  });
+  it('deux cellules masquées ou plus : rien de plus', () => {
+    expect(masquerSerie([7, 2, 3, 12])).toEqual([7, '< 5', '< 5', 12]);
+  });
+  it('aucune cellule masquée : inchangé', () => {
+    expect(masquerSerie([0, 5, 9])).toEqual([0, 5, 9]);
+  });
+});
+
 describe('construireTableaux (masquage des petits effectifs)', () => {
   const stats = statsExemple();
   const masques = construireTableaux(stats, { masquer: true, inclureFileActive: false });
@@ -162,9 +177,23 @@ describe('construireTableaux (masquage des petits effectifs)', () => {
     masques.find((t) => t.id === id)?.lignes.find((l) => l[0] === libelle)?.[1];
 
   it('masque 1 à 4, conserve 0 et ≥ 5', () => {
-    expect(valeur('synthese', 'Dossiers actifs')).toBe(7);
     expect(valeur('statuts', 'Clos')).toBe('< 5');
     expect(valeur('statuts', 'Archivé')).toBe(0);
+  });
+  it('suppression complémentaire : le total ne permet pas de retrouver la cellule masquée (Q-18)', () => {
+    // 7 actifs + 1 clos = 8 publiés : « Clos » masqué seul se déduirait par soustraction.
+    expect(valeur('synthese', 'Dossiers (tous statuts)')).toBe(8);
+    expect(valeur('statuts', 'Actif')).toBe(MENTION_MASQUE_COMPLEMENTAIRE);
+    expect(valeur('synthese', 'Dossiers actifs')).toBe(MENTION_MASQUE_COMPLEMENTAIRE);
+  });
+  it('masque chaque délai par urgence selon son propre effectif (Q-18)', () => {
+    const s2 = statsExemple();
+    s2.delais.priseEnChargeParUrgenceJours.faible = 3;
+    s2.delais.echantillonParUrgence = { faible: 1, modere: 0, eleve: 7, critique: 0, non_evaluee: 1 };
+    const t = construireTableaux(s2, { masquer: true, inclureFileActive: false }).find(
+      (x) => x.id === 'delais',
+    );
+    expect(t?.lignes.find((l) => l[0] === 'Faible')?.[1]).toBe(MENTION_EFFECTIF_INSUFFISANT);
   });
   it('ne publie pas un taux calculé sur moins de 5 cas', () => {
     expect(valeur('synthese', 'Taux d’orientations réussies (%)')).toBe(MENTION_EFFECTIF_INSUFFISANT);
@@ -257,5 +286,13 @@ describe('nomFichierExport', () => {
         'csv',
       ),
     ).toBe('statistiques-pole-aide-materielle-2026-12-03.csv');
+  });
+});
+
+describe('libellePeriodeExport (Q-19)', () => {
+  it('n’annonce pas « 12 mois glissants » pour des totaux cumulés', () => {
+    const l = libellePeriodeExport(statsExemple());
+    expect(l).toMatch(/cumulés depuis la mise en service/);
+    expect(l).not.toMatch(/glissants/);
   });
 });

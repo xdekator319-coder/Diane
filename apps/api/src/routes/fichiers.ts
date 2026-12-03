@@ -163,10 +163,6 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
   );
 
   const cle = cleR2Fichier(dossierId, documentId);
-  await c.env.DOCUMENTS.put(cle, octets, {
-    httpMetadata: { contentType: mime },
-    customMetadata: { sha256 },
-  });
 
   // Un nouveau fichier sur une pièce demandée ou refusée la (re)met « déposée » ; le motif d'un refus
   // antérieur ne s'applique plus au nouveau fichier : il est effacé.
@@ -175,8 +171,10 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
     acteur.role === 'beneficiaire' || statutActuel === 'demande' || statutActuel === 'refuse'
       ? 'depose'
       : statutActuel;
+  // S-19 : métadonnées validées (précondition) AVANT l'écriture R2 ; un conflit n'écrit donc aucun objet.
+  let heureCommit: string;
   try {
-    await x.fs.ecrireLot([
+    ({ heureCommit } = await x.fs.ecrireLot([
       {
         type: 'modifier',
         chemin: x.meta.chemin,
@@ -196,11 +194,38 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
         cible: { type: 'fichier', id: documentId, dossierId },
         details: `Fichier téléversé (${mime}, ${octets.byteLength} octets)`,
       }),
-    ]);
+    ]));
   } catch (e) {
     if (e instanceof ErreurFirestore && e.estConflit) {
       throw new ErreurHttp('conflit', 'Le document a été modifié entre-temps. Réessayez.');
     }
+    throw e;
+  }
+  try {
+    await c.env.DOCUMENTS.put(cle, octets, {
+      httpMetadata: { contentType: mime },
+      customMetadata: { sha256 },
+    });
+  } catch (e) {
+    // Compensation : métadonnées remises dans leur état antérieur (sauf modification concurrente).
+    const avant = x.meta.donnees;
+    await x.fs
+      .ecrireLot([
+        {
+          type: 'modifier',
+          chemin: x.meta.chemin,
+          champs: {
+            fichier: avant.fichier ?? SUPPRIMER,
+            statut: avant.statut ?? SUPPRIMER,
+            motifRefus: avant.motifRefus ?? SUPPRIMER,
+            deposePar: avant.deposePar ?? SUPPRIMER,
+            modifieLe: HEURE_SERVEUR,
+            modifiePar: acteur.uid,
+          },
+          precondition: { majLe: heureCommit },
+        },
+      ])
+      .catch(() => undefined);
     throw e;
   }
 

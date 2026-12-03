@@ -103,7 +103,7 @@ export function CarteNote({
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {confidentielle && (
-            <Badge className="bg-amber-600 text-white dark:bg-amber-500 dark:text-amber-950">
+            <Badge className="bg-amber-800 text-white dark:bg-amber-500 dark:text-amber-950">
               <LockIcon aria-hidden /> Confidentielle
             </Badge>
           )}

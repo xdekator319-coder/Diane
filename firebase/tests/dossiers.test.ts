@@ -3,6 +3,8 @@
  * Matrice : docs/ARCHITECTURE.md §3.2, ligne `dossiers/{id}`.
  */
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   deleteField,
@@ -15,18 +17,21 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { describe, it } from 'vitest';
 
 import {
   ACTEURS,
   amorcer,
+  auditCreation,
   auditMaj,
   bd,
   environnementDeTest,
   ko,
   nouveauDossier,
   ok,
+  sansRegles,
   SOUS_EMULATEUR,
   type CleActeur,
 } from './outils';
@@ -200,7 +205,8 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
       await ok(maj('intervenant', 'D1', { 'identite.nom': 'Nouveau' }));
       await ok(maj('intervenant', 'D1', { domaines: ['logement'], urgenceGlobale: 'critique' }));
       await ok(maj('intervenant', 'D1', { statut: 'en_attente' }));
-      await ok(maj('intervenant', 'D1', { equipeIds: ['interv-equipe', 'interv-equipe2', 'interv-hors'] }));
+      // Q-08 : l'équipe s'écrit par opération élémentaire (arrayUnion / arrayRemove), jamais par tableau entier.
+      await ok(maj('intervenant', 'D1', { equipeIds: arrayUnion('interv-hors') }));
     });
 
     it('intervenant hors équipe : ne modifie rien, pas même modifieLe', async () => {
@@ -376,6 +382,262 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
     it('bénéficiaire, bénévole : aucune modification', async () => {
       await ko(maj('beneficiaire', 'D1', { 'coordonnees.courriel': 'moi@exemple.test' }));
       await ko(maj('benevole', 'D1', { 'identite.nom': 'X' }));
+    });
+  });
+
+  // S-02 (test négatif de l'audit) : référent et membres = personnel habilité (intervenant, admin, superadmin actifs).
+  describe('équipe et référent : personnel habilité (S-02)', () => {
+    const creer = (a: CleActeur, o: Record<string, unknown>, id = 'NH') =>
+      setDoc(doc(bd(t.env, a), `dossiers/${id}`), nouveauDossier(ACTEURS[a].uid, o));
+
+    it('création : référent bénéficiaire, bénévole, accueil, inactif ou inconnu refusé', async () => {
+      for (const r of ['benef', 'benevole', 'accueil', 'interv-inactif', 'inconnu']) {
+        await ko(creer('superadmin', { referentId: r, equipeIds: [r] }));
+      }
+      await ok(
+        creer('superadmin', { referentId: 'interv-hors', equipeIds: ['interv-hors', 'admin-etendu'] }),
+      );
+    });
+
+    it('création : au plus MAX_EQUIPE_INITIALE (3) membres', async () => {
+      await ok(
+        creer('adminEtendu', {
+          referentId: 'interv-hors',
+          equipeIds: ['interv-hors', 'interv-equipe', 'interv-equipe2'],
+        }),
+      );
+      await ko(
+        creer(
+          'adminEtendu',
+          {
+            referentId: 'interv-hors',
+            equipeIds: ['interv-hors', 'interv-equipe', 'interv-equipe2', 'superadmin'],
+          },
+          'NH2',
+        ),
+      );
+    });
+
+    it('mise à jour : référent ou membre non habilité refusé', async () => {
+      await ko(maj('superadmin', 'D1', { referentId: 'benef', equipeIds: arrayUnion('benef') }));
+      await ko(maj('superadmin', 'D1', { equipeIds: arrayUnion('benevole') }));
+      await ko(maj('superadmin', 'D1', { equipeIds: arrayUnion('accueil') }));
+      // Membre déjà présent mais inactif : ne peut pas devenir référent.
+      await ko(maj('superadmin', 'D1', { referentId: 'interv-inactif' }));
+      await ok(maj('superadmin', 'D1', { referentId: 'interv-equipe2' }));
+    });
+  });
+
+  // Q-08 : opérations élémentaires sur l'équipe ; un tableau périmé ne réintroduit personne.
+  describe('équipe : opérations élémentaires (Q-08)', () => {
+    it('un ajout par écriture ; retraits libres ; remplacement du référent', async () => {
+      await ok(maj('superadmin', 'D1', { equipeIds: arrayUnion('interv-hors') }));
+      await ko(maj('superadmin', 'D1', { equipeIds: arrayUnion('admin-etendu', 'superadmin') }));
+      await ok(maj('superadmin', 'D1', { equipeIds: arrayRemove('interv-inactif', 'interv-hors') }));
+      // Remplacement du référent : gagne le nouveau, perd l'ancien, dans la même écriture.
+      await ok(
+        maj('superadmin', 'D1', {
+          referentId: 'admin-etendu',
+          equipeIds: ['interv-equipe2', 'admin-etendu'],
+        }),
+      );
+    });
+
+    it('remplacement du référent écrit comme le web : arrayUnion puis arrayRemove dans un même lot', async () => {
+      const d = bd(t.env, 'superadmin');
+      const lot = writeBatch(d);
+      lot.update(doc(d, 'dossiers/D1'), {
+        referentId: 'admin-etendu',
+        equipeIds: arrayUnion('admin-etendu'),
+        ...auditMaj(ACTEURS.superadmin.uid),
+      });
+      lot.update(doc(d, 'dossiers/D1'), { equipeIds: arrayRemove('interv-equipe') });
+      await ok(lot.commit());
+      // Même forme, mais retrait d'un autre membre que l'ancien référent : refus.
+      const lot2 = writeBatch(d);
+      lot2.update(doc(d, 'dossiers/D1'), {
+        referentId: 'interv-hors',
+        equipeIds: arrayUnion('interv-hors'),
+        ...auditMaj(ACTEURS.superadmin.uid),
+      });
+      lot2.update(doc(d, 'dossiers/D1'), { equipeIds: arrayRemove('interv-equipe2') });
+      await ko(lot2.commit());
+    });
+
+    it('tableau recalculé hors ligne : réintroduction d’un membre retiré refusée', async () => {
+      // Session A retire interv-equipe2 ; session B, partie de l'ancien tableau, ajoute interv-hors.
+      await ok(maj('superadmin', 'D1', { equipeIds: arrayRemove('interv-equipe2') }));
+      await ko(
+        maj('superadmin', 'D1', {
+          equipeIds: ['interv-equipe', 'interv-equipe2', 'interv-inactif', 'interv-hors'],
+        }),
+      );
+      // Ajout + retrait d'un autre membre que l'ancien référent : refusé.
+      await ko(maj('superadmin', 'D1', { equipeIds: ['interv-equipe', 'interv-hors'] }));
+      // Le nouveau référent doit être le seul ajout.
+      await ko(
+        maj('superadmin', 'D1', {
+          referentId: 'interv-hors',
+          equipeIds: arrayUnion('interv-hors', 'admin-etendu'),
+        }),
+      );
+      await ko(
+        maj('superadmin', 'D1', { referentId: 'interv-inactif', equipeIds: arrayUnion('interv-hors') }),
+      );
+    });
+  });
+
+  // S-16 (test négatif de l'audit) : schéma fermé de identite / coordonnees / urgences / domaines.
+  describe('schéma de la fiche (S-16)', () => {
+    const creer = (o: Record<string, unknown>, id = 'NS') =>
+      setDoc(doc(bd(t.env, 'superadmin'), `dossiers/${id}`), nouveauDossier('superadmin', o));
+    const id = { nom: 'Gagnon', prenom: 'Sam', langues: ['fr'], interpretariat: false };
+
+    it('clés supplémentaires refusées dans identite et coordonnees', async () => {
+      await ko(creer({ identite: { ...id, nas: '000' } }));
+      await ko(creer({ coordonnees: { telephones: [], sansDomicileFixe: true, notesLibres: 'x' } }));
+      await ko(creer({ coordonnees: { telephones: [], adresse: { ligne1: 'x', pays: 'y' } } }));
+      await ko(maj('intervenant', 'D1', { 'identite.surnom': 'X' }));
+      await ko(maj('intervenant', 'D1', { 'coordonnees.secret': 'X' }));
+    });
+
+    it('types et tailles des champs imbriqués', async () => {
+      await ko(creer({ identite: { ...id, nom: '' } }));
+      await ko(creer({ identite: { ...id, nom: 'x'.repeat(201) } }));
+      await ko(creer({ identite: { ...id, genre: 'inconnu' } }));
+      await ko(creer({ identite: { ...id, dateNaissance: '01/01/2000' } }));
+      await ko(creer({ identite: { ...id, interpretariat: 'oui' } }));
+      await ko(creer({ identite: { ...id, langues: [{ code: 'fr' }] } }));
+      await ko(creer({ identite: { ...id, langues: ['x'.repeat(61)] } }));
+      await ko(creer({ identite: { ...id, langues: Array.from({ length: 21 }, (_, i) => `l${i}`) } }));
+      await ok(creer({ identite: { ...id, langues: Array.from({ length: 20 }, (_, i) => `l${i}`) } }));
+      await ko(creer({ coordonnees: { telephones: [], courriel: 'x'.repeat(255) } }, 'NS2'));
+      await ko(
+        creer(
+          { coordonnees: { telephones: Array(11).fill({ numero: '1', type: 'mobile', principal: false }) } },
+          'NS2',
+        ),
+      );
+      await ko(creer({ coordonnees: { telephones: [], preferenceContact: 'pigeon' } }, 'NS2'));
+      await ko(creer({ coordonnees: { telephones: [], adresseDomiciliation: 'x'.repeat(2001) } }, 'NS2'));
+    });
+
+    it('domaines et urgences fermés', async () => {
+      await ko(creer({ domaines: ['inconnu'] }));
+      await ko(creer({ urgences: { logement: 'extreme' } }));
+      await ko(creer({ urgences: { astrologie: 'faible' } }));
+      await ok(creer({ urgences: { logement: 'critique', sante_psychosocial: 'faible' } }));
+      await ko(maj('intervenant', 'D1', { urgences: { logement: 'apocalyptique' } }));
+    });
+
+    it('le consentement ne naît jamais « valide » avec la fiche', async () => {
+      await ko(creer({ consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false } }));
+      await ko(creer({ consentement: { statut: 'absent', partageEquipe: true, partagePartenaires: false } }));
+    });
+  });
+
+  // Q-20 : dossier clos, archivé ou refusé en lecture seule, sauf transitions de pilotage prévues.
+  describe('dossier fermé (Q-20)', () => {
+    const fermer = (id: string, o: Record<string, unknown>) =>
+      sansRegles(t.env, (s) => updateDoc(doc(s, `dossiers/${id}`), o));
+
+    it('dossier clos : fiche, équipe et sous-collections figées', async () => {
+      await fermer('D1', { statut: 'clos' });
+      await ko(maj('intervenant', 'D1', { 'identite.nom': 'X' }));
+      await ko(maj('superadmin', 'D1', { equipeIds: arrayUnion('interv-hors') }));
+      await ko(maj('superadmin', 'D1', { statut: 'en_attente' }));
+      await ko(
+        setDoc(doc(bd(t.env, 'intervenant'), 'dossiers/D1/contacts/c9'), {
+          nom: 'X',
+          lien: 'ami',
+          role: 'urgence',
+          ...auditCreation('interv-equipe'),
+        }),
+      );
+    });
+
+    it('dossier clos : réouverture, archivage, prolongation et retrait de consentement permis', async () => {
+      await fermer('D1', {
+        statut: 'clos',
+        consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false },
+        cloture: { motif: 'autre', bilan: 'b', par: 'superadmin', date: Timestamp.now() },
+      });
+      await ok(
+        maj('accueil', 'D1', {
+          consentement: { statut: 'retire', partageEquipe: false, partagePartenaires: false },
+        }),
+      );
+      await ko(
+        maj('accueil', 'D1', {
+          consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: true },
+        }),
+      );
+      await ok(maj('adminEtendu', 'D1', { conservationJusquau: '2035-01-01' }));
+      await ok(maj('adminEtendu', 'D1', { statut: 'archive', archiveLe: serverTimestamp() }));
+      await ko(maj('intervenant', 'D1', { 'identite.nom': 'X' }));
+      await ok(
+        maj('superadmin', 'D1', { statut: 'actif', archiveLe: deleteField(), cloture: deleteField() }),
+      );
+      await ok(maj('intervenant', 'D1', { 'identite.nom': 'X' }));
+    });
+
+    // Q-04 : la clôture précédente est archivée intégralement dans `clotures`, dans le lot de la réouverture.
+    it('clotures : copie exacte de la clôture, dans le lot de la réouverture, pilotes seulement', async () => {
+      const date = Timestamp.fromMillis(Date.now() - 86_400_000);
+      const bilan = 'b'.repeat(15000);
+      await fermer('D1', { statut: 'clos', cloture: { motif: 'autre', bilan, par: 'admin-etendu', date } });
+      const entree = (o: Record<string, unknown> = {}) => ({
+        date,
+        motif: 'autre',
+        bilan,
+        par: 'admin-etendu',
+        rouvertLe: serverTimestamp(),
+        rouvertPar: 'interv-equipe',
+        ...o,
+      });
+      const db = bd(t.env, 'intervenant');
+      const rouvrir = (o: Record<string, unknown> = {}, acteur: CleActeur = 'intervenant', id = 'c1') => {
+        const d = bd(t.env, acteur);
+        const lot = writeBatch(d);
+        lot.update(doc(d, 'dossiers/D1'), {
+          statut: 'actif',
+          cloture: deleteField(),
+          ...auditMaj(ACTEURS[acteur].uid),
+        });
+        lot.set(doc(d, `dossiers/D1/clotures/${id}`), entree({ rouvertPar: ACTEURS[acteur].uid, ...o }));
+        return lot.commit();
+      };
+      // Sans réouverture dans le même lot : refus.
+      await ko(setDoc(doc(db, 'dossiers/D1/clotures/x'), entree()));
+      // Copie altérée, champ supplémentaire, auteur usurpé : refus.
+      await ko(rouvrir({ bilan: 'autre bilan' }));
+      await ko(rouvrir({ motif: 'demenagement' }));
+      await ko(rouvrir({ note: 'x' }));
+      await ko(rouvrir({ rouvertPar: 'superadmin' }));
+      // Non-pilote (accueil) : refus.
+      await ko(rouvrir({}, 'accueil'));
+      await ok(rouvrir());
+      // Lecture : droits « sensible » ; jamais de modification ni de suppression.
+      await ok(getDoc(doc(db, 'dossiers/D1/clotures/c1')));
+      await ko(getDoc(doc(bd(t.env, 'accueil'), 'dossiers/D1/clotures/c1')));
+      await ko(updateDoc(doc(bd(t.env, 'superadmin'), 'dossiers/D1/clotures/c1'), { bilan: 'x' }));
+      await ko(deleteDoc(doc(bd(t.env, 'superadmin'), 'dossiers/D1/clotures/c1')));
+    });
+
+    it('dossier refusé : aucune écriture client', async () => {
+      await fermer('D1', { statut: 'refuse' });
+      await ko(maj('superadmin', 'D1', { statut: 'actif' }));
+      await ko(maj('superadmin', 'D1', { 'identite.nom': 'X' }));
+    });
+
+    it('dossier ouvert : pas d’archivage direct ni de clôture sans statut clos', async () => {
+      await ko(maj('superadmin', 'D1', { statut: 'archive', archiveLe: serverTimestamp() }));
+      await ko(maj('superadmin', 'D1', { archiveLe: serverTimestamp() }));
+      await ko(
+        maj('superadmin', 'D1', {
+          cloture: { motif: 'autre', bilan: 'b', par: 'superadmin', date: serverTimestamp() },
+        }),
+      );
     });
   });
 

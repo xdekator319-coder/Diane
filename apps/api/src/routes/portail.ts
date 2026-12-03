@@ -59,7 +59,7 @@ import {
   type Firestore,
 } from '../lib/firestore';
 import { ErreurIdentite } from '../lib/identite';
-import { ipClient, LIMITES, verifierLimite } from '../lib/limites';
+import { ipClient, LIMITES, limiteMemoire, verifierLimite, verifierLimites } from '../lib/limites';
 import { ecritureNotification, lienDossier } from '../lib/notifications';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { dateLocaleFuseau, moisFuseau } from '../lib/temps';
@@ -93,17 +93,25 @@ function quotaAtteint(quota: number | null, doc: DocFs | null | undefined): bool
 routesPortail.post('/inscription', async (c) => {
   const brut = await lireJson(c, z.unknown());
   const fs = firestoreServeur(c.env);
-  await verifierLimite(c.env, fs, LIMITES.inscriptionIp, ipClient(c));
 
+  // S-04 : filtres gratuits d'abord (aucune écriture Firestore pour une requête anonyme invalide).
   // Champ piège rempli : réponse neutre, rien n'est créé.
   if (brut && typeof brut === 'object' && typeof (brut as { piege?: unknown }).piege === 'string') {
     if ((brut as { piege: string }).piege.length > 0) return c.json({ ok: true as const });
   }
   const corps = requeteInscriptionSchema.parse(brut);
+  const ip = ipClient(c);
+  limiteMemoire(LIMITES.inscriptionIp, ip);
 
+  // Lecture seule : module inactif → refus sans écriture.
   const { configs } = await lireConfigs(fs, ['portail', 'organisme']);
   const ai = configs.portail.modules.autoInscription;
   if (!ai.actif) throw new ErreurHttp('module_inactif');
+  // Compteurs persistants (IP + plafond global du jour) en un seul commit.
+  await verifierLimites(c.env, fs, [
+    { regle: LIMITES.inscriptionIp, identifiant: ip },
+    { regle: LIMITES.inscriptionGlobaleJour, identifiant: 'global' },
+  ]);
   const mois = moisFuseau(new Date(), configs.organisme.fuseauHoraire);
   if (ai.quotaMensuel !== null) {
     const compteur = await fs.lire(cheminQuotaPortail(mois));
@@ -141,6 +149,7 @@ routesPortail.post('/inscription', async (c) => {
           prenom: corps.prenom,
           role: 'beneficiaire',
           actif: true,
+          origine: 'auto_inscription',
           creeLe: HEURE_SERVEUR,
           creePar: uid,
           modifieLe: HEURE_SERVEUR,
@@ -236,21 +245,45 @@ export async function detecterDoublons(
 routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), async (c) => {
   const corps = await lireJson(c, requetePreDemandeSchema);
   const a = c.var.acteur;
-  if (a.dossierId) throw new ErreurHttp('conflit', 'Une demande est déjà associée à votre compte.');
   const fs = firestoreServeur(c.env);
-  await verifierLimite(c.env, fs, LIMITES.preDemandeUid, a.uid);
+  const ip = ipClient(c);
+  limiteMemoire(LIMITES.preDemandeIp, ip);
 
   const maintenant = new Date();
   const { configs: cfg0 } = await lireConfigs(fs, ['organisme']);
   const mois = moisFuseau(maintenant, cfg0.organisme.fuseauHoraire);
-  const { configs, docs } = await lireConfigs(fs, ['portail'], [cheminQuotaPortail(mois)]);
+  const cheminsLus = [cheminQuotaPortail(mois), ...(a.dossierId ? [`dossiers/${a.dossierId}`] : [])];
+  const { configs, docs } = await lireConfigs(fs, ['portail'], cheminsLus);
+  if (a.dossierId) {
+    // Q-29 : une nouvelle demande reste possible si la précédente a été refusée (hors fusion) ou effacée.
+    const precedent = docs.get(`dossiers/${a.dossierId}`);
+    const refusee = precedent?.donnees.statut === 'refuse' && !precedent.donnees.fusionneVers;
+    if (precedent && !refusee) {
+      throw new ErreurHttp('conflit', 'Une demande est déjà associée à votre compte.');
+    }
+  }
   const ai = configs.portail.modules.autoInscription;
   if (!ai.actif) throw new ErreurHttp('module_inactif');
   if (ai.domaines.length > 0 && !corps.besoins.domaines.every((d) => ai.domaines.includes(d))) {
     throw new ErreurHttp('requete_invalide', 'Un des domaines demandés n’est pas proposé en ligne.');
   }
-  if (quotaAtteint(ai.quotaMensuel, docs.get(cheminQuotaPortail(mois))))
+  const quotaDoc = docs.get(cheminQuotaPortail(mois));
+  if (quotaAtteint(ai.quotaMensuel, quotaDoc)) throw new ErreurHttp('quota_depasse');
+  // S-27 : les comptes à l'adresse non vérifiée ne peuvent consommer que la moitié du quota mensuel ;
+  // le reste est réservé aux adresses vérifiées (un tiers ne peut pas l'épuiser avec des adresses jetables).
+  const courrielVerifie = c.var.jeton.courrielVerifie;
+  if (
+    ai.quotaMensuel !== null &&
+    !courrielVerifie &&
+    Number(quotaDoc?.donnees.nonVerifiees ?? 0) >= Math.floor(ai.quotaMensuel / 2)
+  ) {
     throw new ErreurHttp('quota_depasse');
+  }
+  await verifierLimites(c.env, fs, [
+    { regle: LIMITES.preDemandeUid, identifiant: a.uid },
+    { regle: LIMITES.preDemandeIp, identifiant: ip },
+    { regle: LIMITES.preDemandeGlobaleJour, identifiant: 'global' },
+  ]);
 
   // --- Doublons (résultat consigné dans interne/controle, jamais renvoyé) ---
   const doublons = await detecterDoublons(fs, {
@@ -377,7 +410,11 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
     type: 'modifier',
     chemin: cheminQuotaPortail(mois),
     precondition: 'aucune',
-    champs: { preDemandes: incrementer(1), mois },
+    champs: {
+      preDemandes: incrementer(1),
+      mois,
+      ...(courrielVerifie ? {} : { nonVerifiees: incrementer(1) }),
+    },
   });
 
   // Notification aux comptes d'accueil et aux administrateurs habilités à valider les pré-dossiers.
@@ -481,6 +518,13 @@ routesPortail.post('/acces', authentifier(), async (c) => {
   let uid: string;
   let cree = false;
   if (compte) {
+    // S-01 : on ne lie à un dossier qu'un compte dont l'adresse a été vérifiée par son titulaire.
+    if (!compte.courrielVerifie) {
+      throw new ErreurHttp(
+        'conflit',
+        'Ce compte n’a pas confirmé son adresse courriel : il ne peut pas être lié au dossier.',
+      );
+    }
     const profil = await fs.lire(`utilisateurs/${compte.uid}`);
     if (profil && profil.donnees.role !== 'beneficiaire') {
       throw new ErreurHttp('conflit', 'Cette adresse appartient à un compte du personnel.');

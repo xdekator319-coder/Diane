@@ -81,6 +81,8 @@ const MOTIFS: readonly [CategorieDonneePersonnelle, RegExp][] = [
     ),
   ],
   ['telephone', new RegExp(`\\+\\d{1,3}(?:[\\s.-]?\\d{1,4}){3,6}${SANS_CHIFFRE_APRES}`, 'gu')],
+  // Numéro local à 7 chiffres avec séparateur (« 555-1234 », « 555 1234 ») (S-11).
+  ['telephone', new RegExp(`${SANS_CHIFFRE_AVANT}\\d{3}[\\s.-]\\d{4}${SANS_CHIFFRE_APRES}`, 'gu')],
   // NAS canadien (9 chiffres, groupés 3-3-3 ou non).
   [
     'identifiant',

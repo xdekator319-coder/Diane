@@ -9,6 +9,10 @@
  *    sous-requête (commit avec incrément ; la valeur incrémentée est lue dans `transformResults`).
  *    Les documents portent `expireLe` (à déclarer comme politique TTL Firestore pour leur purge automatique).
  *
+ * 0. (S-04) Filtre gratuit en mémoire, par isolat : `limiteMemoire()` (avant toute écriture Firestore d'une
+ *    requête anonyme) et cache des clés déjà dépassées (`verifierLimites` ne réécrit plus un compteur saturé).
+ *    Approximatif (un isolat par emplacement), mais il absorbe une rafale sans consommer le quota Spark.
+ *
  * La clé ne contient jamais d'IP ni d'uid en clair : HMAC-SHA-256 avec une clé dérivée du secret du compte de service.
  */
 import type { Context } from 'hono';
@@ -61,45 +65,99 @@ export interface RegleLimite {
   fenetreS: number;
 }
 
+/** Nombre maximal d'entrées des tables en mémoire (au-delà : remise à zéro, mémoire bornée). */
+const MAX_ENTREES_MEMOIRE = 10_000;
+/** Compteurs Firestore dont la limite est atteinte : chemin → fin de fenêtre (ms). */
+const saturees = new Map<string, number>();
+/** Compteurs en mémoire : clé → [fenêtre, nombre]. */
+const memoire = new Map<string, [number, number]>();
+
+/** Vide les tables en mémoire (tests). */
+export function viderLimitesMemoire(): void {
+  saturees.clear();
+  memoire.clear();
+}
+
 /**
- * Compte un appel et lève `trop_de_requetes` si la limite est dépassée.
+ * Filtre gratuit (S-04) : compteur en mémoire de l'isolat, sans sous-requête ni écriture. À appeler
+ * AVANT toute écriture Firestore d'une requête anonyme. Lève `trop_de_requetes` au-delà de la limite.
+ */
+export function limiteMemoire(regle: RegleLimite, identifiant: string): void {
+  const fenetre = Math.floor(Date.now() / (regle.fenetreS * 1000));
+  const cle = `${regle.portee}|${identifiant}`;
+  const e = memoire.get(cle);
+  const n = e && e[0] === fenetre ? e[1] + 1 : 1;
+  if (memoire.size >= MAX_ENTREES_MEMOIRE && !e) memoire.clear();
+  memoire.set(cle, [fenetre, n]);
+  if (n > regle.limite) throw new ErreurHttp('trop_de_requetes');
+}
+
+/**
+ * Compte un appel pour chaque règle, en UN commit, et lève `trop_de_requetes` si une limite est dépassée.
+ * Une clé déjà saturée dans cette fenêtre est refusée sans nouvelle écriture (S-04).
  * @param identifiant valeur brute (IP, uid…) — hachée avant tout usage.
  */
+export async function verifierLimites(
+  env: Env,
+  fs: Firestore,
+  regles: readonly { regle: RegleLimite; identifiant: string }[],
+): Promise<void> {
+  const maintenant = Date.now();
+  const cibles: { regle: RegleLimite; chemin: string; finFenetre: number }[] = [];
+  for (const { regle, identifiant } of regles) {
+    const h = await empreinte(env, `${regle.portee}|${identifiant}`);
+    if (env.LIMITE_RAFALE) {
+      const { success } = await env.LIMITE_RAFALE.limit({ key: `${regle.portee}:${h}` });
+      if (!success) throw new ErreurHttp('trop_de_requetes');
+    }
+    const fenetre = Math.floor(maintenant / (regle.fenetreS * 1000));
+    const chemin = `limites/${regle.portee}_${h}_${fenetre}`;
+    const fin = saturees.get(chemin);
+    if (fin !== undefined && fin > maintenant) throw new ErreurHttp('trop_de_requetes');
+    cibles.push({ regle, chemin, finFenetre: (fenetre + 1) * regle.fenetreS * 1000 });
+  }
+  if (cibles.length === 0) return;
+  const { transformations } = await fs.ecrireLot(
+    cibles.map((x) => ({
+      type: 'modifier' as const,
+      chemin: x.chemin,
+      precondition: 'aucune' as const,
+      champs: { compte: incrementer(1), expireLe: HorodatageFs.depuisMs(x.finFenetre + 3600_000) },
+    })),
+  );
+  let depasse = false;
+  cibles.forEach((x, i) => {
+    if (Number(transformations[i]?.[0] ?? 0) >= x.regle.limite) {
+      if (saturees.size >= MAX_ENTREES_MEMOIRE) saturees.clear();
+      saturees.set(x.chemin, x.finFenetre);
+    }
+    if (Number(transformations[i]?.[0] ?? 0) > x.regle.limite) depasse = true;
+  });
+  if (depasse) throw new ErreurHttp('trop_de_requetes');
+}
+
+/** Compte un appel et lève `trop_de_requetes` si la limite est dépassée. */
 export async function verifierLimite(
   env: Env,
   fs: Firestore,
   regle: RegleLimite,
   identifiant: string,
 ): Promise<void> {
-  const h = await empreinte(env, `${regle.portee}|${identifiant}`);
-
-  if (env.LIMITE_RAFALE) {
-    const { success } = await env.LIMITE_RAFALE.limit({ key: `${regle.portee}:${h}` });
-    if (!success) throw new ErreurHttp('trop_de_requetes');
-  }
-
-  const maintenant = Date.now();
-  const fenetre = Math.floor(maintenant / (regle.fenetreS * 1000));
-  const chemin = `limites/${regle.portee}_${h}_${fenetre}`;
-  const { transformations } = await fs.ecrireLot([
-    {
-      type: 'modifier',
-      chemin,
-      precondition: 'aucune',
-      champs: {
-        compte: incrementer(1),
-        expireLe: HorodatageFs.depuisMs((fenetre + 1) * regle.fenetreS * 1000 + 3600_000),
-      },
-    },
-  ]);
-  const compte = Number(transformations[0]?.[0] ?? 0);
-  if (compte > regle.limite) throw new ErreurHttp('trop_de_requetes');
+  await verifierLimites(env, fs, [{ regle, identifiant }]);
 }
 
 /** Règles en vigueur. */
 export const LIMITES = {
   inscriptionIp: { portee: 'inscription-ip', limite: 5, fenetreS: 3600 },
+  /** Plafond global quotidien des inscriptions (toutes IP confondues, S-04). */
+  inscriptionGlobaleJour: { portee: 'inscription-globale', limite: 200, fenetreS: 86_400 },
   preDemandeUid: { portee: 'pre-demande-uid', limite: 5, fenetreS: 86_400 },
+  /** Pré-demandes par IP et par jour (S-27). */
+  preDemandeIp: { portee: 'pre-demande-ip', limite: 10, fenetreS: 86_400 },
+  /** Plafond global quotidien des pré-demandes (S-27). */
+  preDemandeGlobaleJour: { portee: 'pre-demande-globale', limite: 100, fenetreS: 86_400 },
+  /** Recalcul manuel des statistiques : une fois par heure pour tout l'organisme (Q-01). */
+  recalculStatistiques: { portee: 'stats-recalcul', limite: 1, fenetreS: 3600 },
   reservationUid: { portee: 'reservation-uid', limite: 20, fenetreS: 3600 },
   accesPortailUid: { portee: 'acces-portail-uid', limite: 30, fenetreS: 3600 },
   lienMotDePasseUid: { portee: 'lien-mdp-uid', limite: 30, fenetreS: 3600 },

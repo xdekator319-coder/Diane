@@ -20,7 +20,7 @@ import {
   ChevronRightIcon,
   SearchIcon,
 } from 'lucide-react';
-import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 
 import { Chargement } from '@/components/commun/Chargement';
 import { EtatVide } from '@/components/commun/EtatVide';
@@ -55,8 +55,15 @@ export interface TableauDonneesProps<T> {
   vide?: ReactNode;
   /** Identifiant stable d'une ligne (défaut : `id` de l'objet, sinon l'index). */
   idLigne?: (ligne: T, index: number) => string;
-  /** Action au clic / Entrée sur une ligne (ligne focalisable au clavier). */
+  /**
+   * Action au clic sur une ligne. Au clavier, un vrai bouton (visuellement masqué, focus visible sur la ligne)
+   * est placé dans la première cellule — sauf si `lienDansLigne` : le lien de la ligne suffit (un seul arrêt de tabulation).
+   */
   surActivationLigne?: (ligne: T) => void;
+  /** La ligne contient déjà un lien vers la même destination : pas de bouton d'activation supplémentaire. */
+  lienDansLigne?: boolean;
+  /** Nom accessible du bouton d'activation (défaut : « Ouvrir : » + valeur de la première colonne). */
+  libelleActivation?: (ligne: T) => string;
   /** Rendu personnalisé d'une carte sur mobile (défaut : paires libellé/valeur des colonnes). */
   rendreCarte?: (ligne: T) => ReactNode;
   /** Barre d'outils supplémentaire (filtres métier), à côté du filtre texte. */
@@ -94,6 +101,8 @@ export function TableauDonnees<T>({
   vide,
   idLigne,
   surActivationLigne,
+  lienDansLigne = false,
+  libelleActivation,
   rendreCarte,
   barreOutils,
   className,
@@ -135,25 +144,42 @@ export function TableauDonnees<T>({
   const optionsFiltre = typeof filtre === 'object' ? filtre : {};
 
   const activer = (ligne: Row<T>) => surActivationLigne?.(ligne.original);
+  // Ligne activable à la souris seulement : pas de `tabIndex` ni de rôle sur `tr` (WCAG 4.1.2, 2.4.3).
+  // Le clavier passe par le lien de la ligne (`lienDansLigne`) ou par le bouton d'activation ci-dessous.
   const proprietesLigneActivable = (ligne: Row<T>) =>
     surActivationLigne
       ? {
-          // Pas de rôle ARIA sur une ligne de tableau (casserait la sémantique) : ligne focalisable,
-          // activable à Entrée/Espace. Mettez de préférence un vrai lien dans la première cellule.
-          tabIndex: 0,
-          className: 'cursor-pointer',
+          className: cn(
+            'cursor-pointer',
+            !lienDansLigne &&
+              'has-[[data-activation-ligne]:focus-visible]:outline-ring has-[[data-activation-ligne]:focus-visible]:outline-2 has-[[data-activation-ligne]:focus-visible]:-outline-offset-2',
+          ),
           onClick: () => activer(ligne),
-          onKeyDown: (e: KeyboardEvent) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              activer(ligne);
-            }
-          },
         }
       : {};
+  const libelleBouton = (ligne: Row<T>) => {
+    if (libelleActivation) return libelleActivation(ligne.original);
+    const premiere = ligne.getVisibleCells()[0];
+    const valeur = premiere ? texteRecherche(premiere.getValue()) : '';
+    return valeur ? `Ouvrir : ${valeur}` : 'Ouvrir';
+  };
+  const boutonActivation = (ligne: Row<T>) =>
+    surActivationLigne && !lienDansLigne ? (
+      <button
+        type="button"
+        data-activation-ligne=""
+        className="focus-visible:ring-ring sr-only rounded text-xs font-medium focus-visible:not-sr-only focus-visible:mb-1 focus-visible:inline-flex focus-visible:px-1 focus-visible:ring-3"
+        onClick={(e) => {
+          e.stopPropagation();
+          activer(ligne);
+        }}
+      >
+        {libelleBouton(ligne)}
+      </button>
+    ) : null;
 
   return (
-    <div className={cn('flex flex-col gap-3', className)}>
+    <div className={cn('flex min-w-0 flex-col gap-3', className)}>
       {(filtre || barreOutils) && (
         <div className="flex flex-col gap-2 md:flex-row md:items-center">
           {filtre && (
@@ -196,9 +222,11 @@ export function TableauDonnees<T>({
               {...proprietesLigneActivable(ligne)}
               className={cn(
                 'bg-card rounded-lg border p-3',
-                surActivationLigne && 'hover:bg-muted/50 focus-visible:bg-muted/50 cursor-pointer',
+                surActivationLigne &&
+                  'hover:bg-muted/50 has-[[data-activation-ligne]:focus-visible]:outline-ring cursor-pointer has-[[data-activation-ligne]:focus-visible]:outline-2',
               )}
             >
+              {boutonActivation(ligne)}
               {rendreCarte ? (
                 rendreCarte(ligne.original)
               ) : (
@@ -222,7 +250,8 @@ export function TableauDonnees<T>({
           ))}
         </ul>
       ) : (
-        <div className="rounded-lg border">
+        // `contain: inline-size` : la largeur du tableau n'élargit pas la page ; il défile dans son propre cadre.
+        <div className="min-w-0 rounded-lg border [contain:inline-size]">
           <Table>
             <TableCaption className="sr-only">{libelle}</TableCaption>
             <TableHeader>
@@ -274,8 +303,9 @@ export function TableauDonnees<T>({
             <TableBody>
               {lignes.map((ligne) => (
                 <TableRow key={ligne.id} {...proprietesLigneActivable(ligne)}>
-                  {ligne.getVisibleCells().map((cellule) => (
+                  {ligne.getVisibleCells().map((cellule, i) => (
                     <TableCell key={cellule.id}>
+                      {i === 0 && boutonActivation(ligne)}
                       {flexRender(cellule.column.columnDef.cell, cellule.getContext())}
                     </TableCell>
                   ))}

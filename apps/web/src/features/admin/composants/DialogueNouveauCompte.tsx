@@ -149,7 +149,7 @@ export function DialogueNouveauCompte({
       fermer(false);
       if (!reponse.courrielEnvoye && reponse.lienMotDePasse) surLien(reponse.lienMotDePasse);
       else if (!reponse.courrielEnvoye)
-        toast.info('Aucun courriel envoyé : générez un lien depuis la fiche du compte au moment voulu.');
+        toast.info('Aucun courriel envoyé : envoyez-le depuis la fiche du compte au moment voulu.');
     } catch (e) {
       toast.error(messageErreur(e, 'Le compte n’a pas pu être créé.'));
     } finally {

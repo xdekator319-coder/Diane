@@ -27,6 +27,7 @@ export interface ResultatDoublon {
 export const MOTIFS_DOUBLON = {
   cleExacte: 'Même nom, prénom et date de naissance',
   memesNoms: 'Même nom et prénom',
+  memesNomsDateInconnue: 'Même nom et prénom (date de naissance non renseignée sur l’une des fiches)',
   nomsProches: 'Nom et prénom très proches avec la même date de naissance',
   inversion: 'Nom et prénom inversés',
   telephone: 'Même numéro de téléphone',
@@ -58,8 +59,12 @@ export function scoreDoublon(a: EntreeDoublon, b: EntreeDoublon): ResultatDoublo
     score += 90;
     motifs.push(MOTIFS_DOUBLON.cleExacte);
   } else if (nomsIdentiques) {
-    score += 30;
-    motifs.push(MOTIFS_DOUBLON.memesNoms);
+    // Q-28 : une date de naissance absente (saisie rapide à l'accueil) ne contredit rien → doublon signalé.
+    // Seules deux dates présentes ET différentes affaiblissent le rapprochement.
+    const datesContradictoires =
+      !!a.dateNaissance && !!b.dateNaissance && a.dateNaissance !== b.dateNaissance;
+    score += datesContradictoires ? 30 : 60;
+    motifs.push(datesContradictoires ? MOTIFS_DOUBLON.memesNoms : MOTIFS_DOUBLON.memesNomsDateInconnue);
   } else if (
     memeDdn &&
     nomA &&

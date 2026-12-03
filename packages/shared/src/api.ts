@@ -22,6 +22,7 @@ import {
   coordonneesSchema,
   dateCivileSchema,
   domaineSchema,
+  ID_SUR,
   idDocumentSchema,
   identiteSchema,
   membreFoyerSaisieSchema,
@@ -171,7 +172,7 @@ export const requeteCreerUtilisateurSchema = z.object({
 export type RequeteCreerUtilisateur = z.input<typeof requeteCreerUtilisateurSchema>;
 export const reponseCreerUtilisateurSchema = z.object({
   uid: uidSchema,
-  /** Lien de définition du mot de passe (à transmettre si le courriel n'a pas pu être envoyé). */
+  /** Lien de définition du mot de passe : uniquement en développement (émulateur), jamais en production. */
   lienMotDePasse: z.string().optional(),
   courrielEnvoye: z.boolean(),
 });
@@ -200,7 +201,15 @@ export const reponseReinitialiserMfaSchema = reponseOkSchema;
 
 /** POST /api/admin/utilisateurs/:uid/lien-mot-de-passe */
 export const requeteLienMotDePasseSchema = z.object({ envoyerCourriel: z.boolean().default(true) });
-export const reponseLienMotDePasseSchema = z.object({ lien: z.string(), courrielEnvoye: z.boolean() });
+/**
+ * Le lien n'est JAMAIS renvoyé en production : le courriel de réinitialisation est envoyé par Firebase
+ * Authentication (`accounts:sendOobCode`). `lien` n'est présent qu'en développement avec l'émulateur.
+ */
+export const reponseLienMotDePasseSchema = z.object({
+  lien: z.string().optional(),
+  courrielEnvoye: z.boolean(),
+  courriel: z.string().optional(),
+});
 export type ReponseLienMotDePasse = z.infer<typeof reponseLienMotDePasseSchema>;
 
 // ---------------------------------------------------------------------------
@@ -340,6 +349,7 @@ export const reponseAccesPortailSchema = z.object({
   uid: uidSchema,
   /** Le compte existait déjà et a été lié. */
   existant: z.boolean(),
+  /** Uniquement en développement (émulateur) : en production le courriel est envoyé par Firebase. */
   lienMotDePasse: z.string().optional(),
   courrielEnvoye: z.boolean(),
 });
@@ -365,8 +375,13 @@ export const reponseAnnulationReservationSchema = reponseOkSchema;
 export const requeteFusionPreDossierSchema = z.object({
   preDossierId: idDocumentSchema,
   dossierCibleId: idDocumentSchema,
+  /**
+   * Le personnel atteste avoir vérifié en personne l'identité du titulaire du compte portail : seule
+   * façon de rattacher ce compte à un dossier qui n'a pas la même adresse vérifiée (tracé au journal).
+   */
+  identiteVerifieeEnPersonne: z.boolean().default(false),
 });
-export type RequeteFusionPreDossier = z.infer<typeof requeteFusionPreDossierSchema>;
+export type RequeteFusionPreDossier = z.input<typeof requeteFusionPreDossierSchema>;
 export const reponseFusionPreDossierSchema = z.object({
   ok: z.literal(true),
   /** Pièces déplacées lors de cet appel. */
@@ -376,6 +391,11 @@ export const reponseFusionPreDossierSchema = z.object({
    * le client rappelle la route avec le même corps jusqu'à obtenir `true`.
    */
   termine: z.boolean(),
+  /**
+   * Compte portail du pré-dossier rattaché au dossier cible (`true`), détaché faute de preuve d'identité
+   * (`false`), ou absent (pas de compte). Renseigné à l'appel final (`termine: true`).
+   */
+  compteRattache: z.boolean().optional(),
 });
 export type ReponseFusionPreDossier = z.infer<typeof reponseFusionPreDossierSchema>;
 
@@ -405,15 +425,22 @@ export type ReponseTeleversement = z.infer<typeof reponseTeleversementSchema>;
 export const reponseSuppressionFichierSchema = reponseOkSchema;
 
 /** Clé R2 d'un fichier. */
-export const cleR2Fichier = (dossierId: string, documentId: string): string =>
-  `dossiers/${dossierId}/${documentId}`;
+export const cleR2Fichier = (dossierId: string, documentId: string): string => {
+  if (!ID_SUR.test(dossierId) || !ID_SUR.test(documentId)) throw new Error('Identifiant invalide.');
+  return `dossiers/${dossierId}/${documentId}`;
+};
 
 // ---------------------------------------------------------------------------
 // Statistiques
 // ---------------------------------------------------------------------------
 
 /** POST /api/statistiques/recalculer */
-export const reponseRecalculStatistiquesSchema = z.object({ ok: z.literal(true), genereLe: z.string() });
+export const reponseRecalculStatistiquesSchema = z.object({
+  ok: z.literal(true),
+  genereLe: z.string(),
+  /** `false` : aucune donnée modifiée depuis le dernier calcul, les statistiques existantes sont conservées. */
+  recalcule: z.boolean().optional(),
+});
 
 // ---------------------------------------------------------------------------
 // Ari

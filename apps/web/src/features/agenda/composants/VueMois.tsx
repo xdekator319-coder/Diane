@@ -114,7 +114,7 @@ export function VueMois({
                         onKeyDown={(e) => surTouche(e, date)}
                         onFocus={() => date !== reference && onNaviguer(date)}
                         className={cn(
-                          'hover:bg-muted focus-visible:ring-ring/50 flex size-8 items-center justify-center self-start rounded-full text-sm tabular-nums outline-none focus-visible:ring-3',
+                          'hover:bg-muted focus-visible:ring-ring flex size-8 items-center justify-center self-start rounded-full text-sm tabular-nums outline-none focus-visible:ring-3',
                           horsMois && 'text-muted-foreground',
                           estAujourdhui &&
                             'bg-primary text-primary-foreground hover:bg-primary/80 font-semibold',
@@ -131,9 +131,9 @@ export function VueMois({
                               onClick={() => onOuvrir(r)}
                               aria-label={descriptionAccessible(r, fuseau)}
                               className={cn(
-                                'bg-card hover:bg-muted focus-visible:ring-ring/50 w-full truncate rounded border border-l-4 px-1 text-left text-xs outline-none focus-visible:ring-3',
+                                'bg-card hover:bg-muted focus-visible:ring-ring min-h-6 w-full truncate rounded border border-l-4 px-1 text-left text-xs outline-none focus-visible:ring-3',
                                 COULEUR_CATEGORIE[r.categorie],
-                                r.statut === 'annule' && 'line-through opacity-70',
+                                r.statut === 'annule' && 'line-through opacity-80',
                               )}
                             >
                               <span className="tabular-nums">
@@ -150,7 +150,7 @@ export function VueMois({
                               tabIndex={selectionne ? 0 : -1}
                               onClick={() => onChoisirJour(date)}
                               aria-label={`Afficher les ${liste.length} rendez-vous du ${formaterDateCivile(date, 'long')}`}
-                              className="text-primary w-full rounded px-1 text-left text-xs font-medium hover:underline"
+                              className="text-primary min-h-6 w-full rounded px-1 text-left text-xs font-medium hover:underline"
                             >
                               + {liste.length - MAX_PAR_JOUR} autre
                               {liste.length - MAX_PAR_JOUR > 1 ? 's' : ''}

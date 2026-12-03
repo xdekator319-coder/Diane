@@ -30,25 +30,28 @@ Avant tout déploiement : `npm run test:regles` au vert. Les index en trop sur l
 
 ## Ce que les règles garantissent
 
-- Refus par défaut ; aucune requête `collectionGroup` client ; `courriels`, `limites`, `mfaAide`, `interne/*` (écriture), `utilisateurs`, `equipe`, `config`, `statistiques` : aucune écriture client.
+- Refus par défaut ; aucune requête `collectionGroup` client ; `courriels`, `limites`, `systeme`, `mfaAide`, `interne/*` (écriture), `utilisateurs`, `equipe`, `config`, `statistiques` : aucune écriture client (`limites`, `systeme` : aucun accès).
+- Sessions révoquées (S-10) : `utilisateurs/{uid}.jetonsValidesApres` (posé par l'API) invalide tout jeton dont `auth_time` est antérieur.
 - Tout accès du personnel exige : connecté, `utilisateurs/{uid}.actif == true`, claim `role` == rôle du document, 2FA TOTP (sauf `mfaObligatoire == false` ; config absente ⇒ 2FA exigé). Le bénéficiaire : connecté, actif, claim concordant.
 - Désactivation d'un compte, changement de permissions, de `partageEquipeBase` ou d'un module du portail : effet **immédiat** (lus à chaque requête).
 - Matrice §3.2 en lecture et en écriture, avec validation des champs (liste fermée, types, tailles), champs d'audit horodatés par le serveur et attribués à l'appelant, champs immuables.
-- Journal d'audit : création seule, `acteurId`/`acteurRole`/`date`/`source` non falsifiables, jamais modifié ni supprimé.
+- Journal d'audit : création seule, `acteurId`/`acteurRole`/`acteurNom`/`date`/`source` non falsifiables, actions et cibles limitées au rôle (S-05), jamais modifié ni supprimé.
+- Champs écrits par l'API seule : `fusionDepuis` (documents, évaluations, foyer, messages), `alertesPour`, `rappels.pourDebut`, `jetonsValidesApres`, `origine` (utilisateurs).
 
 ### Interprétations plus strictes que `peut()` (packages/shared)
 
-1. **Notes confidentielles** : un membre du cercle ne lit que s'il est intervenant ou admin `notes ≥ 1` (jamais accueil, bénévole, admin `notes == 0`).
+1. **Notes confidentielles** (S-08) : un membre du cercle ne lit que s'il est intervenant de l'équipe actuelle (ou auteur) ou admin `notes ≥ 1` ; hors cercle : superadmin, admin `notes == 3`.
 2. **Tâches** : un admin `assignations == 1` ne voit que les tâches de ses pôles ou qu'il a créées (`peut()` : toutes) ; il crée avec un `pole` obligatoire et sans `dossierId`.
 3. **Notes** : l'auteur ne modifie sa note dans les 24 h que s'il est **toujours** habilité à écrire (p. ex. toujours dans l'équipe).
-4. **Rendez-vous** : le bénéficiaire ne lit que ceux où `visiblePortail == true` (en plus de `beneficiaireUid == uid`) ; `beneficiaireUid` doit être le titulaire du `dossierId` lié.
-5. **Dossier, création** : équipe initiale bornée selon le créateur (intervenant : lui seul ; accueil : le référent ; admin `dossiers == 1` : personne).
+4. **Rendez-vous** : lecture complète réservée à superadmin, accueil, admin `dossiers ≥ 1`, intervenant si `partageEquipeBase` (S-07) ; sinon ses rendez-vous ou ceux de son équipe. Le bénéficiaire ne lit que ceux où `visiblePortail == true` (en plus de `beneficiaireUid == uid`) ; `beneficiaireUid` doit être le titulaire du `dossierId` lié, dossier lisible et ouvert (S-25).
+5. **Dossier, création** : équipe initiale bornée selon le créateur (intervenant : lui seul ; accueil : le référent ; admin `dossiers == 1` : personne), au plus 3 membres, tous du personnel habilité actif (S-02) ; consentement initial `absent`.
+   **Équipe** (Q-08) : modifiée par opérations élémentaires (un ajout par écriture) ; un tableau périmé est refusé. **Dossier fermé** (Q-20) : lecture seule hors réouverture, archivage et conservation ; la clôture effacée est conservée dans `clotures` (Q-04).
 6. **Accueil** : ne modifie pas `domaines` (le résumé `consentement` lui est ouvert, forme validée) ; ses changements d'équipe se limitent au remplacement du référent.
 7. **Évaluations** : une évaluation validée (`valide`) est figée ; `planRevisions` jamais lisibles par le bénéficiaire.
 8. **Documents** : `sensibilite` doit être dérivée de `categorie` ; aucune suppression client (API).
-9. **Créneaux** : statut `reserve` et `rendezVousId` réservés à l'API.
-10. **Notifications** : `emetteurId == uid` obligatoire ; type `systeme` réservé à l'API ; liens internes uniquement ; le bénéficiaire ne crée que des notifications `message` courtes vers l'équipe de son dossier (module `messagerie`).
-11. **Modules du portail** : `config/portail` absent ⇒ modules considérés **inactifs** (le contrat prévoit `true` par défaut ; l'API doit amorcer le document).
+9. **Créneaux** : statut `reserve` et `rendezVousId` réservés à l'API, sauf libération d'un créneau dont le rendez-vous est annulé dans le même lot (Q-21).
+10. **Notifications** : `emetteurId == uid` obligatoire ; type `systeme` réservé à l'API ; liens internes stricts ; destinataire lié à l'émetteur selon le type (S-06) ; bénévole exclu ; le bénéficiaire ne crée que des notifications `message` courtes vers l'équipe de son dossier (module `messagerie`).
+11. **Configuration absente** (Q-25) : `config/securite` absent ⇒ `DEFAUT_CONFIG_SECURITE` (`mfaObligatoire` et `partageEquipeBase` vrais) ; `config/portail` absent ⇒ modules **inactifs** (même convention que l'API ; `DEFAUT_CONFIG_PORTAIL` est la valeur d'amorçage). Le client doit appliquer les mêmes défauts.
 
 ## Ce qui relève de l'API (compte de service, hors règles)
 
@@ -61,5 +64,8 @@ réservations (`creneaux`, `rendezVous` du bénéficiaire) ; rappels ; statistiq
 - Le cache hors-ligne côté client n'est pas chiffré par le SDK (voir `docs/ARCHITECTURE.md` §7).
 - La journalisation des **consultations** côté client est « au mieux » : les règles ne peuvent pas forcer l'écriture d'une entrée d'audit.
 - Le contenu textuel (notes, consignes de tâches, titres de notifications) n'est pas analysé : un membre du personnel peut y écrire une donnée sensible.
-- Les uid placés dans `equipeIds`, `cercle`, `assigneIds`, `destinataireId` ne sont pas vérifiés (rôle, existence) faute de budget `get()`.
+- Les uid placés dans `cercle` et `assigneIds` ne sont pas vérifiés (rôle, existence) faute de budget `get()` (`equipeIds`, `referentId`, `destinataireId` le sont).
+- Budget de 1 000 expressions par requête : équipe initiale plafonnée à 3 membres ; le contenu de chaque carte `coordonnees.telephones` n'est pas validé (seul leur nombre, ≤ 10).
+- Le résumé `consentement` du dossier n'est contraint (à `absent`) qu'à la création ; ensuite sa forme est validée mais pas sa cohérence avec `consentements`.
+- Audit : dans son périmètre, un client peut omettre une entrée ou en créer une fausse ; les actions sensibles doivent être journalisées par l'API.
 - Un `serverTimestamp()` écrit hors ligne prend l'heure de synchronisation : la fenêtre de 24 h des notes court jusqu'à la synchronisation.

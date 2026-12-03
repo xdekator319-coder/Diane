@@ -52,12 +52,19 @@ export interface ChoixFournisseur {
 
 export function choisirFournisseur(
   env: Env,
-  config: Pick<ConfigAriSaisie, 'fournisseur' | 'modele'>,
+  config: Pick<ConfigAriSaisie, 'fournisseur' | 'modele' | 'fournisseurExterneAccepte'>,
 ): ChoixFournisseur {
   const dispo = fournisseursDisponibles(env);
   const voulu = config.fournisseur;
   if (voulu === 'aucun' || !(['workers-ai', 'gemini', 'anthropic'] as const).includes(voulu)) {
     return { id: null, modele: undefined, repli: false };
+  }
+  // S-11 : un fournisseur externe (hors infrastructure) exige l'acceptation explicite du super
+  // administrateur (`config/ari.fournisseurExterneAccepte`) ; sinon repli sur Workers AI.
+  if (voulu !== 'workers-ai' && config.fournisseurExterneAccepte !== true) {
+    return dispo.includes('workers-ai')
+      ? { id: 'workers-ai', modele: undefined, repli: true }
+      : { id: null, modele: undefined, repli: true };
   }
   if (dispo.includes(voulu)) return { id: voulu, modele: config.modele, repli: false };
   // Le modèle configuré visait un autre fournisseur : celui par défaut de Workers AI s'applique.

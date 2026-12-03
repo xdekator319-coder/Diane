@@ -41,6 +41,7 @@ import { estEnLigne } from '@/lib/hors-ligne';
 
 import { CoordonneesOrganisme } from '../composants/CoordonneesOrganisme';
 import { FormulaireMotDePassePortail } from '../composants/FormulaireMotDePassePortail';
+import { TelechargementDonnees } from '../composants/TelechargementDonnees';
 import { useConsentements, usePortail } from '../hooks';
 
 function Section({
@@ -145,6 +146,7 @@ export default function ProfilPortailPage() {
           description="Vos informations vous appartiennent. Vous pouvez à tout moment demander à les consulter, à les corriger ou retirer votre accord."
         >
           {dossierId && <ConsentementActuel dossierId={dossierId} />}
+          <TelechargementDonnees dossier={d ?? null} />
           {peutEcrire && d ? (
             <DemandesDroits dossier={d} />
           ) : (

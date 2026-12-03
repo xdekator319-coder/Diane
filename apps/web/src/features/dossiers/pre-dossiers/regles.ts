@@ -41,12 +41,18 @@ export function contextePreDossier(
   };
 }
 
-/** Un dossier peut recevoir une fusion : ni pré-dossier, ni refusé (contrôle aussi fait par l'API). */
+/** Un dossier peut recevoir une fusion : ni pré-dossier, ni refusé, ni clos, ni archivé (contrôle aussi fait par l'API). */
 export function estCibleFusionValide(
   d: Pick<AvecId<Dossier>, 'statut' | 'id'>,
   preDossierId: string,
 ): boolean {
-  return d.id !== preDossierId && d.statut !== 'pre_dossier' && d.statut !== 'refuse';
+  return (
+    d.id !== preDossierId &&
+    d.statut !== 'pre_dossier' &&
+    d.statut !== 'refuse' &&
+    d.statut !== 'clos' &&
+    d.statut !== 'archive'
+  );
 }
 
 /** Nombre maximal d'appels successifs à `/api/portail/fusion` (chaque appel déplace un lot de pièces). */

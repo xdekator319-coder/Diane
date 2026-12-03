@@ -1,0 +1,12 @@
+# En-têtes de sécurité des fichiers statiques servis directement par Workers Static Assets (S-20) :
+# /_next/*, icônes, manifeste, service worker. Les pages HTML et l'API passent par le Worker
+# (apps/api/src/lib/securite.ts), qui pose ces mêmes en-têtes et la CSP à nonce.
+# Garder ces valeurs alignées sur ENTETES_SECURITE_BASE (test : apps/api/test/pages.test.ts).
+/*
+  Strict-Transport-Security: max-age=63072000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(self), microphone=(self), geolocation=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  X-Frame-Options: DENY

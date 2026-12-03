@@ -5,6 +5,7 @@ import {
   CAPACITES,
   capacitesAccordees,
   estPersonnel,
+  lectureAgendaComplete,
   NIVEAUX_PERMISSION,
   peut,
   permissionsEffectives,
@@ -369,7 +370,19 @@ describe('…/notes', () => {
 
   it('notes confidentielles : cercle (dont l’auteur), admin notes == 3, superadmin', () => {
     expect(peut(intervenant, 'note.lire', ctxConf)).toBe(true); // auteur
-    expect(peut({ uid: 'int3', role: 'intervenant', actif: true }, 'note.lire', ctxConf)).toBe(true); // cercle
+    const int3 = { uid: 'int3', role: 'intervenant', actif: true } as const;
+    // S-08 : du cercle ET de l'équipe actuelle (ou auteur).
+    expect(
+      peut(int3, 'note.lire', {
+        ...ctxConf,
+        dossier: { equipeIds: ['int1', 'int3'], beneficiaireUid: null },
+      }),
+    ).toBe(true);
+    expect(peut(int3, 'note.lire', ctxConf)).toBe(false); // cercle, hors équipe
+    // L'auteur retiré de l'équipe relit sa note.
+    expect(
+      peut(intervenant, 'note.lire', { ...ctxConf, dossier: { equipeIds: ['int3'], beneficiaireUid: null } }),
+    ).toBe(true);
     expect(
       peut(autreIntervenant, 'note.lire', {
         ...ctxConf,
@@ -403,6 +416,31 @@ describe('…/notes', () => {
     ).toBe(false);
     expect(peut(accueil, 'note.ecrire', ctxDossier)).toBe(false);
     expect(peut(superadmin, 'note.ecrire', ctxDossier)).toBe(true);
+  });
+
+  it('modification : borne stricte de 24 h et droit d’écriture actuel (Q-26)', () => {
+    const maintenant = new Date('2026-06-02T12:00:00Z');
+    const pile = { ...noteEquipe, creeLe: new Date('2026-06-01T12:00:00Z') };
+    const presque = { ...noteEquipe, creeLe: new Date('2026-06-01T12:00:01Z') };
+    expect(peut(intervenant, 'note.ecrire', { ...ctxDossier, note: pile, maintenant })).toBe(false);
+    expect(peut(intervenant, 'note.ecrire', { ...ctxDossier, note: presque, maintenant })).toBe(true);
+    // Auteur retiré de l'équipe : plus de modification.
+    expect(
+      peut(intervenant, 'note.ecrire', {
+        dossier: { equipeIds: ['int2'], beneficiaireUid: null },
+        note: presque,
+        maintenant,
+      }),
+    ).toBe(false);
+    // Admin auteur dont le niveau « notes » est retombé à 1 : plus de modification.
+    const adminAuteur: Acteur = { ...adminEtendu, permissions: { ...coordination, notes: 1 } as Permissions };
+    expect(
+      peut(adminAuteur, 'note.ecrire', {
+        ...ctxDossier,
+        note: { ...presque, auteurId: adminAuteur.uid },
+        maintenant,
+      }),
+    ).toBe(false);
   });
 
   it('modification : l’auteur seul, dans les 24 h', () => {
@@ -477,6 +515,20 @@ describe('…/messages', () => {
       expect(peut(autreBeneficiaire, c, ctxDossier)).toBe(false);
       expect(peut(accueil, c, ctxDossier)).toBe(false);
     }
+  });
+});
+
+describe('lectureAgendaComplete (S-07)', () => {
+  it('superadmin, accueil, admin dossiers ≥ 1, intervenant si partageEquipeBase', () => {
+    expect(lectureAgendaComplete(superadmin)).toBe(true);
+    expect(lectureAgendaComplete(accueil)).toBe(true);
+    expect(lectureAgendaComplete(adminRestreint)).toBe(true); // dossiers 1
+    expect(lectureAgendaComplete(adminSansDroit)).toBe(false);
+    expect(lectureAgendaComplete(intervenant)).toBe(true);
+    expect(lectureAgendaComplete(intervenant, sansPartage)).toBe(false);
+    expect(lectureAgendaComplete(benevole)).toBe(false);
+    expect(lectureAgendaComplete(beneficiaire)).toBe(false);
+    expect(lectureAgendaComplete({ ...superadmin, actif: false })).toBe(false);
   });
 });
 

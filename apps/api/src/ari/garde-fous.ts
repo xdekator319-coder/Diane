@@ -34,6 +34,35 @@ export interface EntreesFiltrees {
   masquages: number;
 }
 
+/** Messages « assistant » conservés au plus dans l'historique transmis au modèle (S-35). */
+export const MAX_TOURS_ASSISTANT = 6;
+/** Longueur maximale d'un message « assistant » de l'historique (S-35). */
+export const MAX_CARACTERES_ASSISTANT = 2_000;
+/** Marque posée sur l'historique « assistant » fourni par le client (non signé, donc non fiable). */
+export const MARQUE_HISTORIQUE = '[Réponse antérieure d’Ari transmise par l’appareil, non vérifiée]\n';
+
+/**
+ * S-35 : l'historique « assistant » vient du client et n'est pas signé. Il est borné (nombre de tours et
+ * longueur) et marqué comme non vérifié, pour qu'un client ne puisse pas y loger de fausses consignes.
+ */
+export function bornerHistorique(messages: readonly MessageAri[]): MessageAri[] {
+  let restants = MAX_TOURS_ASSISTANT;
+  const res: MessageAri[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role === 'user') {
+      res.push(m);
+      continue;
+    }
+    if (restants-- <= 0) continue;
+    res.push({
+      role: 'assistant',
+      contenu: MARQUE_HISTORIQUE + m.contenu.slice(0, MAX_CARACTERES_ASSISTANT),
+    });
+  }
+  return res.reverse();
+}
+
 /** Applique le filtre de motifs à tous les messages et au contexte. */
 export function filtrerEntrees(
   messages: readonly MessageAri[],

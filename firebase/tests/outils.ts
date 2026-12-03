@@ -591,10 +591,13 @@ export function nouveauDossier(uid: string, o: Record<string, unknown> = {}): Re
   };
 }
 
+/** Nom complet du profil de test (`prenom nom` de utilisateurs/{uid}, cf. `amorcer`). */
+export const nomProfil = (uid: string): string => `Test ${uid}`;
+
 export function nouvelleNote(uid: string, o: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     auteurId: uid,
-    auteurNom: 'Auteur',
+    auteurNom: nomProfil(uid),
     date: Timestamp.now(),
     modalite: 'appel',
     thematiques: ['social'],
@@ -627,7 +630,7 @@ export function nouveauMessage(
   return {
     auteurId: uid,
     auteurRole: role,
-    auteurNom: 'Auteur',
+    auteurNom: nomProfil(uid),
     contenu: 'Bonjour',
     creeLe: serverTimestamp(),
     luPar: [uid],

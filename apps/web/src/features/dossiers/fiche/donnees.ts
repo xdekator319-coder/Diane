@@ -24,6 +24,8 @@ import {
   type Urgence,
 } from '@diane/shared';
 import {
+  arrayRemove,
+  arrayUnion,
   deleteField,
   serverTimestamp,
   type DocumentData,
@@ -45,7 +47,7 @@ import {
   type RefDocument,
 } from '@/lib/firestore';
 
-import { champsRecherche, urgencesDepuisDomaines } from './logique';
+import { champsRecherche, etapesEquipe, urgencesDepuisDomaines } from './logique';
 
 /** Contexte `peut()` d'un dossier. */
 export function ctxDossier(d: Pick<DossierAvecId, 'equipeIds' | 'beneficiaireUid'>) {
@@ -167,21 +169,38 @@ export function enregistrerEquipe(o: {
   equipeIds: string[];
   details: string;
 }): void {
-  const lot = nouveauLot();
-  modifierDocument(
-    refs.dossier(o.dossier.id),
-    { referentId: o.referentId, equipeIds: o.equipeIds, ...champsModification(o.uid) },
-    { lot },
-  );
-  journaliser(
-    {
-      action: 'modification',
-      cible: { type: 'dossier', id: o.dossier.id, dossierId: o.dossier.id },
-      details: o.details,
-    },
-    lot,
-  );
-  void validerLot(lot, { messageErreur: 'L’équipe n’a pas pu être modifiée.' });
+  // Q-08 : opérations élémentaires (arrayUnion / arrayRemove), un lot par étape.
+  const etapes = etapesEquipe(o.dossier, { equipeIds: o.equipeIds, referentId: o.referentId });
+  etapes.forEach((etape, i) => {
+    const lot = nouveauLot();
+    const modifs: UpdateData<DocumentData> = { ...champsModification(o.uid) };
+    if ('referentId' in etape) modifs.referentId = etape.referentId ?? null;
+    if (etape.ajouts.length > 0 && etape.retraits.length > 0) {
+      // Remplacement du référent : une seule transformation par champ et par écriture, d'où deux
+      // écritures du même document dans le lot (les règles évaluent l'état final du lot).
+      modifierDocument(
+        refs.dossier(o.dossier.id),
+        { ...modifs, equipeIds: arrayUnion(...etape.ajouts) },
+        { lot },
+      );
+      modifierDocument(refs.dossier(o.dossier.id), { equipeIds: arrayRemove(...etape.retraits) }, { lot });
+    } else {
+      if (etape.ajouts.length > 0) modifs.equipeIds = arrayUnion(...etape.ajouts);
+      if (etape.retraits.length > 0) modifs.equipeIds = arrayRemove(...etape.retraits);
+      modifierDocument(refs.dossier(o.dossier.id), modifs, { lot });
+    }
+    if (i === 0) {
+      journaliser(
+        {
+          action: 'modification',
+          cible: { type: 'dossier', id: o.dossier.id, dossierId: o.dossier.id },
+          details: o.details,
+        },
+        lot,
+      );
+    }
+    void validerLot(lot, { messageErreur: 'L’équipe n’a pas pu être modifiée.' });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -387,9 +406,11 @@ function majStatut(
   autres: Record<string, FieldValue | string | Record<string, unknown>>,
   details: string,
   messageErreur: string,
+  complement?: (lot: ReturnType<typeof nouveauLot>) => void,
 ): void {
   const lot = nouveauLot();
   modifierDocument(refs.dossier(dossier.id), { statut, ...autres, ...champsModification(uid) }, { lot });
+  complement?.(lot);
   journaliser(
     {
       action: 'modification',
@@ -437,9 +458,14 @@ export function archiverDossier(dossier: DossierAvecId, uid: string): void {
 
 /**
  * Réouverture simplifiée : retour au statut actif. Les sous-collections (notes, évaluations, plan…)
- * sont conservées ; la clôture précédente reste tracée dans le journal d'audit.
+ * sont conservées.
+ *
+ * Q-04 : la clôture précédente (motif, date, bilan intégral, auteur) est archivée dans
+ * `clotures/{auto}` DANS LE MÊME LOT que la réouverture : les règles n'acceptent cette entrée que
+ * copie exacte de `dossier.cloture` et seulement si le dossier est rouvert par ce lot.
  */
 export function rouvrirDossier(dossier: DossierAvecId, uid: string, dateClotureCivile: string | null): void {
+  const cloture = dossier.cloture;
   majStatut(
     dossier,
     uid,
@@ -447,5 +473,14 @@ export function rouvrirDossier(dossier: DossierAvecId, uid: string, dateClotureC
     { cloture: deleteField(), archiveLe: deleteField(), conservationJusquau: deleteField() },
     dateClotureCivile ? `réouverture ; clôture précédente du ${dateClotureCivile}` : 'réouverture',
     'La réouverture a échoué.',
+    cloture
+      ? (lot) => {
+          creerDocument(
+            refs.clotures(dossier.id),
+            { ...cloture, rouvertLe: serverTimestamp(), rouvertPar: uid },
+            { lot },
+          );
+        }
+      : undefined,
   );
 }

@@ -227,16 +227,30 @@ export function decisionRacine(statut: StatutAuth, role: Role | null): DecisionG
   }
 }
 
-/** Le verrouillage pour inactivité doit-il déconnecter maintenant ? (voir `VerrouillageInactivite`) */
+/**
+ * Le verrouillage pour inactivité doit-il fermer la session maintenant ? (voir `VerrouillageInactivite`)
+ * En ligne comme HORS LIGNE (S-14) : un appareil perdu ou volé hors réseau ne doit pas rester ouvert.
+ * La reconnexion exige le réseau ; les écritures en file sont conservées (voir `planVerrouillage`).
+ */
 export function doitVerrouiller(entree: {
   derniereActivite: number;
   maintenant: number;
   delaiMinutes: number;
-  enLigne: boolean;
 }): boolean {
-  // Hors-ligne : JAMAIS de déconnexion. Sur le terrain, la reconnexion (mot de passe + 2FA) exige le
-  // réseau : déconnecter rendrait les dossiers pré-chargés inaccessibles jusqu'au retour en zone couverte.
-  if (!entree.enLigne) return false;
   if (!(entree.delaiMinutes > 0)) return false;
   return entree.maintenant - entree.derniereActivite >= entree.delaiMinutes * 60_000;
+}
+
+/**
+ * Que purger au verrouillage pour inactivité ? Le cache Firestore (dossiers, notes consultés) est en clair :
+ * il est purgé dès que cela ne détruit aucune saisie. S'il reste des écritures non synchronisées (appareil
+ * hors ligne), le purger les perdrait : il est alors CONSERVÉ jusqu'à la prochaine connexion de la même
+ * personne (limite documentée — protection par le chiffrement du disque et le verrouillage de l'appareil).
+ * La file de téléversement est chiffrée : elle n'est purgée que si elle est vide de fichiers à envoyer.
+ */
+export function planVerrouillage(entree: { ecrituresEnAttente: boolean; fileNonVide: boolean }): {
+  purgerCache: boolean;
+  purgerFile: boolean;
+} {
+  return { purgerCache: !entree.ecrituresEnAttente, purgerFile: !entree.fileNonVide };
 }

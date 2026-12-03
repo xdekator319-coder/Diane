@@ -54,7 +54,7 @@ export function FocusApresNavigation() {
 export function DemarrageFileTeleversement() {
   const { statut } = useAuth();
   useEffect(() => {
-    if (statut === 'pret') demarrerFileTeleversement();
+    if (statut === 'pret') void demarrerFileTeleversement();
   }, [statut]);
   return null;
 }

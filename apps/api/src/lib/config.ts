@@ -101,6 +101,8 @@ export function fusionnerAri(brut: unknown): ConfigAriSaisie {
       typeof o.quotaJournalierParUtilisateur === 'number'
         ? o.quotaJournalierParUtilisateur
         : d.quotaJournalierParUtilisateur,
+    // S-11 : absent ⇒ refus des fournisseurs externes (valeur la plus restrictive).
+    fournisseurExterneAccepte: o.fournisseurExterneAccepte === true,
   };
 }
 
