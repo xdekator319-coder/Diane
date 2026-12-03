@@ -12,7 +12,7 @@
 - **Ouvert** : rien n'a changé dans le code.
 - **Organisme** : relève d'une décision ou d'une action du propriétaire de l'instance (console, contrat, politique).
 
-Décompte : sécurité 36 constats — 21 corrigés, 12 partiels, 3 à la charge de l'organisme ;
+Décompte : sécurité 36 constats — 21 corrigés, 13 partiels, 2 à la charge de l'organisme ;
 qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F n'ont pas été traités un par un.
 
 ## Sécurité
@@ -49,7 +49,7 @@ qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F
 | S-28 | `docs/SECURITE.md` absent | Corrigé | |
 | S-29 | Accès du bénéficiaire à ses données | Corrigé | « Télécharger mes données » dans le profil du portail, journalisé. |
 | S-30 | Clé API Firebase non restreinte | Organisme | À restreindre dans la console Google Cloud (référents HTTP, API autorisées). |
-| S-31 | Adresse personnelle dans le premier commit | Organisme | Réécrire l'historique d'un dépôt public est une décision du propriétaire. |
+| S-31 | Adresse personnelle dans le premier commit | Partiel | Historique réécrit le 3 décembre 2026 à la demande du propriétaire : `main` et les branches Dependabot ne portent plus que l'adresse `noreply` (les identifiants de commit ont changé, le contenu non). L'ancien commit reste consultable par son identifiant chez GitHub tant que le support n'a pas purgé les objets orphelins ; les copies déjà clonées ne sont pas concernées. |
 | S-32 | Production sur `workers.dev` | Organisme | Domaine personnalisé à acquérir. |
 | S-33 | Paramètres de console à confirmer | Partiel | Vérifié par l'API d'administration le 3 décembre 2026 : inscription côté client désactivée, TOTP activé, politique de mot de passe appliquée, protection contre l'énumération, 4 domaines autorisés, courriels en français. Reste S-30. |
 | S-34 | Liens dans les réponses d'Ari | Corrigé | |
@@ -103,6 +103,6 @@ F-20 et F-21.
 
 1. Rejouer un audit de sécurité sur la version corrigée (les correctifs n'ont été vérifiés que par leurs propres tests).
 2. Journalisation d'audit côté serveur pour les actions sensibles (S-05).
-3. Décisions de l'organisme : S-30, S-31, S-32, durées de conservation (S-13), choix du fournisseur d'Ari (S-11), Q-30.
+3. Décisions de l'organisme : S-30, S-32, purge de l'ancien commit par le support de GitHub (S-31), durées de conservation (S-13), choix du fournisseur d'Ari (S-11), Q-30.
 4. Mesures en production : CPU des tâches planifiées (Q-12), quotas Firestore (Q-01), envoi réel des courriels.
 5. Essais au lecteur d'écran et tests de bout en bout automatisés (Q-43).

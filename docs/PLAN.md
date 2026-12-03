@@ -40,8 +40,8 @@ et sur des répertoires disjoints pour éviter les conflits.
   S-32, S-33), supervision (Q-22, Q-24), CI durcie (S-22, Q-43 partiel, S-23 documenté). L'état de chaque
   constat de code se lit dans l'historique du dépôt ; un constat non mentionné dans un commit de correctif doit
   être considéré comme **ouvert**.
-- **Reportés ou à la charge de l'organisme** : réécriture éventuelle de l'historique git (S-31, décision du
-  propriétaire) ; paramètres de console, domaine propre, EFVP et ententes (liste de contrôle,
+- **Reportés ou à la charge de l'organisme** : purge par le support de GitHub de l'ancien premier commit
+  (S-31, historique réécrit le 3 décembre 2026) ; paramètres de console, domaine propre, EFVP et ententes (liste de contrôle,
   [`DEPLOIEMENT.md` § 10](DEPLOIEMENT.md#10-liste-de-contrôle-de-mise-en-production)) ; couverture de tests et
   parcours de bout en bout (Q-43).
 
