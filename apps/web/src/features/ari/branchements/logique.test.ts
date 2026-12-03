@@ -79,6 +79,37 @@ describe('protection', () => {
     expect(masquerValeurs('Né le 15/06/1990', v)).not.toContain('1990');
   });
 
+  it('masque les dates de naissance dans toutes leurs écritures, sans les prendre pour des numéros', () => {
+    const v = valeursIdentifiantes(personnes);
+    for (const ecriture of ['1990-06-15', '15-06-1990', '15/06/1990', '15.06.1990']) {
+      expect(masquerValeurs(`DDN ${ecriture}.`, v)).toBe('DDN [date de naissance retirée].');
+    }
+    // Une autre date n'est pas touchée.
+    expect(masquerValeurs('Rendez-vous le 1990-06-16', v)).toBe('Rendez-vous le 1990-06-16');
+  });
+
+  it('masque un numéro enregistré avec ou sans indicatif « 1 »', () => {
+    const v = valeursIdentifiantes({
+      ...personnes,
+      coordonnees: { telephones: [{ numero: '1 514 555 0199' }] },
+      foyer: [],
+      contacts: [],
+    });
+    expect(masquerValeurs('Appeler le 514-555-0199 ou le +1 (514) 555-0199.', v)).toBe(
+      'Appeler le [téléphone retiré] ou le [téléphone retiré].',
+    );
+    expect(masquerValeurs('Dossier 15145550199', v)).toBe('Dossier [téléphone retiré]');
+    expect(masquerValeurs('Référence 915145550199', v)).toBe('Référence 915145550199');
+  });
+
+  it('reste rapide sur un texte long (motifs sans compilation coûteuse)', () => {
+    const v = valeursIdentifiantes(personnes);
+    const texte = `Consigne « longue » avec des caractères hors Latin-1 : n’invente rien… ${'mot '.repeat(400)}`;
+    const debut = performance.now();
+    masquerValeurs(texte, v);
+    expect(performance.now() - debut).toBeLessThan(250);
+  });
+
   it('la personne accompagnée est toujours [Personne A], le personnel en [Intervenant·e …]', () => {
     const pr = preparerProtection(personnes);
     expect(pr.proteger('Camille et Sacha Démo')).toBe('[Personne A] et [Intervenant·e A]');

@@ -62,16 +62,30 @@ type Masque =
 
 const echapper = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Motif tolérant pour une valeur connue (séparateurs libres entre les chiffres d'un numéro). */
+/** Séparateurs tolérés entre les chiffres d'un numéro (classe courte : voir la note de `motifValeur`). */
+const SEPARATEURS_NUMERO = '[\\s\\u00a0().\\-\\u2013\\u2011/]{0,3}';
+/** Dates civiles (AAAA-MM-JJ, JJ-MM-AAAA…) : jamais traitées comme un numéro de téléphone. */
+const DATE_CIVILE = /^(?:\d{4}[-/.]\d{2}[-/.]\d{2}|\d{2}[-/.]\d{2}[-/.]\d{4})$/;
+
+/**
+ * Motif tolérant pour une valeur connue (séparateurs libres entre les chiffres d'un numéro).
+ *
+ * Coût : l'ancien motif de numéro (`[^\\p{L}\\p{N}]{0,3}` entre chaque chiffre, préfixe « 1 » facultatif) se
+ * compilait en plusieurs centaines de millisecondes dès que la valeur commençait par « 1 » — le cas de toute date de
+ * naissance « 19xx-… », prise à tort pour un numéro. Les dates passent donc par le motif littéral, et le motif de
+ * numéro n'utilise qu'une classe de séparateurs courte, sans préfixe ambigu.
+ */
 function motifValeur(valeur: string): RegExp | null {
   const v = valeur.trim();
   if (v.length < 4) return null;
   const chiffres = v.replace(/\D/g, '');
-  if (chiffres.length >= 7 && chiffres.length >= v.replace(/[\s().+-]/g, '').length) {
+  if (!DATE_CIVILE.test(v) && chiffres.length >= 7 && chiffres.length >= v.replace(/[\s().+-]/g, '').length) {
     // Numéro : mêmes chiffres, séparateurs quelconques (« 514 555-0199 », « (514) 555 0199 »…).
+    // L'indicatif « 1 » déjà présent dans la valeur est retiré : le préfixe facultatif du motif le couvre.
+    const local = chiffres.length === 11 && chiffres.startsWith('1') ? chiffres.slice(1) : chiffres;
     return new RegExp(
-      `(?<!\\d)(?:\\+?1[^\\p{L}\\p{N}]{0,3})?\\(?${[...chiffres].join('[^\\p{L}\\p{N}]{0,3}')}(?!\\d)`,
-      'gu',
+      `(?<!\\d)(?:\\+?1${SEPARATEURS_NUMERO})?\\(?${[...local].join(SEPARATEURS_NUMERO)}(?!\\d)`,
+      'g',
     );
   }
   return new RegExp(`(?<![\\p{L}\\p{N}])${echapper(v).replace(/\s+/g, '\\s+')}(?![\\p{L}\\p{N}])`, 'giu');
