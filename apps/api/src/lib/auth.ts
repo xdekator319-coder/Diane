@@ -1,0 +1,96 @@
+/**
+ * Intergiciels d'authentification et d'autorisation (docs/ARCHITECTURE.md §3, §5).
+ *
+ * `authentifier()` : jeton d'identité Firebase vérifié → lecture groupée de `utilisateurs/{uid}` et
+ * `config/securite` (une sous-requête) → refus si le profil est absent, inactif, si le rôle du document
+ * diffère du claim `role`, ou si un membre du personnel n'a pas validé son second facteur (TOTP) alors que
+ * `config/securite.mfaObligatoire !== false`. Expose `c.var.acteur`, `c.var.jeton`, `c.var.jetonIdentite`,
+ * `c.var.configSecurite`.
+ */
+import { estPersonnel, peut, type Capacite, type ContextePermission, type Role } from '@diane/shared';
+import type { Context, MiddlewareHandler } from 'hono';
+
+import type { AppEnv } from '../env';
+import { acteurDepuisDoc } from './acteur';
+import { cheminConfig, configDepuisDoc } from './config';
+import { ErreurHttp } from './erreurs';
+import { ErreurJeton, verifierJetonFirebase } from './jetons';
+import { firestoreServeur, hoteEmulateurAuth } from './services';
+
+export type Tolerance = 'mfa' | 'claims';
+
+/** Extrait le jeton Bearer de l'en-tête Authorization. */
+export function jetonBearer(entete: string | undefined | null): string | null {
+  if (!entete) return null;
+  const m = /^Bearer\s+([A-Za-z0-9._-]+)$/.exec(entete.trim());
+  return m ? m[1]! : null;
+}
+
+/**
+ * Authentifie l'appelant. `tolerer` permet à `/api/moi` de répondre même si les claims sont obsolètes
+ * ou si le second facteur n'est pas encore validé (pour guider l'utilisateur) — jamais aux autres routes.
+ */
+export function authentifier(o: { tolerer?: readonly Tolerance[] } = {}): MiddlewareHandler<AppEnv> {
+  const tolerer = new Set(o.tolerer ?? []);
+  return async (c, next) => {
+    const brut = jetonBearer(c.req.header('authorization'));
+    if (!brut) throw new ErreurHttp('non_authentifie');
+
+    let jeton;
+    try {
+      jeton = await verifierJetonFirebase(brut, {
+        projectId: c.env.FIREBASE_PROJECT_ID,
+        environnement: c.env.ENVIRONMENT,
+        emulateur: !!hoteEmulateurAuth(c.env),
+      });
+    } catch (e) {
+      if (e instanceof ErreurJeton) throw new ErreurHttp('jeton_invalide');
+      throw e;
+    }
+
+    const fs = firestoreServeur(c.env);
+    const cheminProfil = `utilisateurs/${jeton.uid}`;
+    const docs = await fs.lireLot([cheminProfil, cheminConfig('securite')]);
+    const profil = docs.get(cheminProfil);
+    if (!profil) throw new ErreurHttp('acces_refuse', 'Aucun profil n’est associé à ce compte.');
+    const securite = configDepuisDoc('securite', docs.get(cheminConfig('securite')));
+
+    const acteur = acteurDepuisDoc(jeton.uid, profil, jeton);
+    if (!acteur.actif) throw new ErreurHttp('compte_inactif');
+    if (acteur.claimRole !== acteur.role && !tolerer.has('claims')) throw new ErreurHttp('claims_obsoletes');
+    if (
+      estPersonnel(acteur.role) &&
+      securite.mfaObligatoire !== false &&
+      !acteur.mfaVerifiee &&
+      !tolerer.has('mfa')
+    ) {
+      throw new ErreurHttp('mfa_requise');
+    }
+
+    c.set('acteur', acteur);
+    c.set('jeton', jeton);
+    c.set('jetonIdentite', brut);
+    c.set('configSecurite', securite);
+    await next();
+  };
+}
+
+/** Exige une capacité (évaluée sans contexte, ou avec le contexte calculé depuis la requête). */
+export function exigerCapacite(
+  capacite: Capacite,
+  contexte?: (c: Context<AppEnv>) => ContextePermission,
+): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const ctx = contexte?.(c) ?? { config: { securite: c.var.configSecurite } };
+    if (!peut(c.var.acteur, capacite, ctx)) throw new ErreurHttp('acces_refuse');
+    await next();
+  };
+}
+
+/** Exige l'un des rôles donnés. */
+export function exigerRole(...roles: Role[]): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (!roles.includes(c.var.acteur.role)) throw new ErreurHttp('acces_refuse');
+    await next();
+  };
+}

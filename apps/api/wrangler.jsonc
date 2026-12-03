@@ -1,6 +1,8 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   // Worker « diane » : API Hono sous /api/* + assets statiques de la PWA (apps/web/out).
+  // Les navigations HTML passent aussi par le Worker (CSP à nonce, en-têtes de sécurité, src/lib/securite.ts) ;
+  // les fichiers statiques sont servis directement (motifs négatifs, prioritaires sur « /* »).
   "name": "diane",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-25",
@@ -10,7 +12,17 @@
     "binding": "ASSETS",
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash",
-    "run_worker_first": ["/api/*"],
+    "run_worker_first": [
+      "/*",
+      "!/_next/*",
+      "!/icons/*",
+      "!/sw.js",
+      "!/workbox-*",
+      "!/swe-worker-*",
+      "!/manifest.webmanifest",
+      "!/favicon.ico",
+      "!/robots.txt",
+    ],
   },
   "r2_buckets": [{ "binding": "DOCUMENTS", "bucket_name": "diane-documents" }],
   "ai": { "binding": "AI" },
@@ -21,8 +33,16 @@
   "vars": {
     "FIREBASE_PROJECT_ID": "diane-dossiers-sociaux",
     "ENVIRONMENT": "production",
+    // À définir au déploiement (non secrets) :
+    // "APP_URL": "https://…",                                   liens des courriels (continueUrl)
+    // "COURRIEL_EXPEDITEUR": "Diane <notifications@…>",          expéditeur Resend (domaine vérifié)
   },
+  // Limitation de débit en rafale (facultative, voir src/lib/limites.ts). Sans elle, seuls les compteurs
+  // Firestore s'appliquent. Décommenter si la liaison est disponible pour le compte :
+  // "ratelimits": [{ "name": "LIMITE_RAFALE", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }],
   "observability": { "enabled": true },
   // Secrets (jamais dans le dépôt) : wrangler secret put FIREBASE_SERVICE_ACCOUNT
   // Optionnels : RESEND_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY.
+  // Développement local (.dev.vars, jamais en production) : ENVIRONMENT=dev, FIRESTORE_EMULATOR_HOST,
+  // FIREBASE_AUTH_EMULATOR_HOST — ignorés si ENVIRONMENT n'est pas « dev ».
 }

@@ -1,40 +1,34 @@
 /**
- * Worker « diane » : API Hono (`/api/*`) et tâches planifiées.
- * Les autres chemins sont servis directement par les assets statiques (apps/web/out),
- * `run_worker_first: ["/api/*"]` ne fait passer par le Worker que l'API.
+ * Worker « diane » : API Hono (`/api/*`), pages de la PWA avec CSP à nonce, tâches planifiées.
+ *
+ * `assets.run_worker_first` (wrangler.jsonc) fait passer par le Worker l'API et les navigations HTML ;
+ * les fichiers statiques (`/_next/*`, icônes, manifeste, service worker…) sont servis directement.
+ *
+ * ⚠ Seul l'export par défaut est autorisé ici (workerd interprète toute exportation nommée comme un
+ * point d'entrée) : l'application et les constantes vivent dans `app.ts`.
  */
-import { reponseSanteSchema, type ReponseSante } from '@diane/shared';
-import { Hono } from 'hono';
-
-import type { AppEnv, Env } from './env';
-import { gererErreur, reponseErreur } from './lib/erreurs';
-
-export const app = new Hono<AppEnv>().basePath('/api');
-
-app.use('*', async (c, next) => {
-  c.set('requeteId', crypto.randomUUID());
-  await next();
-  c.header('X-Content-Type-Options', 'nosniff');
-  c.header('Cache-Control', 'no-store');
-  c.header('Referrer-Policy', 'no-referrer');
-});
-
-app.get('/sante', (c) => c.json<ReponseSante>(reponseSanteSchema.parse({ ok: true })));
-
-app.notFound((c) => reponseErreur(c, 'introuvable', 'Route d’API inconnue.'));
-app.onError(gererErreur);
+import { app, CRON_HORAIRE, CRON_QUOTIDIEN } from './app';
+import type { Env } from './env';
+import { servirPage } from './lib/securite';
+import { tacheHoraire } from './planifie/horaire';
+import { tacheQuotidienne } from './planifie/quotidien';
 
 export default {
-  fetch: app.fetch,
+  fetch(requete: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    const chemin = new URL(requete.url).pathname;
+    if (chemin === '/api' || chemin.startsWith('/api/')) return app.fetch(requete, env, ctx);
+    return servirPage(requete, env);
+  },
 
-  /** Tâches planifiées (voir `triggers.crons` dans wrangler.jsonc). À implémenter. */
-  async scheduled(controller: ScheduledController, _env: Env, _ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    const journal = (tache: string, bilan: unknown): void =>
+      console.log(JSON.stringify({ niveau: 'info', tache, bilan }));
     switch (controller.cron) {
-      case '0 * * * *':
-        // Rappels de rendez-vous, rendez-vous passés non pointés.
+      case CRON_HORAIRE:
+        ctx.waitUntil(tacheHoraire(env).then((b) => journal('horaire', b)));
         break;
-      case '0 9 * * *':
-        // Inactivité des dossiers, expirations, recalcul des statistiques, conservation.
+      case CRON_QUOTIDIEN:
+        ctx.waitUntil(tacheQuotidienne(env).then((b) => journal('quotidienne', b)));
         break;
       default:
         break;

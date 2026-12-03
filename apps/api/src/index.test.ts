@@ -1,7 +1,8 @@
 import { erreurApiSchema, reponseSanteSchema } from '@diane/shared';
 import { describe, expect, it } from 'vitest';
 
-import worker, { app } from './index';
+import { app } from './app';
+import worker from './index';
 import type { Env } from './env';
 
 const env = { FIREBASE_PROJECT_ID: 'demo-diane', ENVIRONMENT: 'dev' } as unknown as Env;

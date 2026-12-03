@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   AUDIENCES_ARI,
   DOMAINES_EVALUATION,
+  FOURNISSEURS_ARI,
   ROLES_PERSONNEL,
   TOUTES_FONCTIONS_ARI,
   type AudienceAri,
@@ -361,6 +362,28 @@ export const reponseReservationSchema = z.object({ rendezVousId: idDocumentSchem
 export const parametresReservationSchema = z.object({ rendezVousId: idDocumentSchema });
 export const reponseAnnulationReservationSchema = reponseOkSchema;
 
+/**
+ * POST /api/portail/fusion — rattache un pré-dossier (doublon) à un dossier existant (personnel habilité à
+ * valider les pré-dossiers) : lien du compte bénéficiaire, pièces (métadonnées + fichiers), consentement et
+ * besoins exprimés transférés ; le pré-dossier passe à `refuse` avec `fusionneVers`.
+ */
+export const requeteFusionPreDossierSchema = z.object({
+  preDossierId: idDocumentSchema,
+  dossierCibleId: idDocumentSchema,
+});
+export type RequeteFusionPreDossier = z.infer<typeof requeteFusionPreDossierSchema>;
+export const reponseFusionPreDossierSchema = z.object({
+  ok: z.literal(true),
+  /** Pièces déplacées lors de cet appel. */
+  documentsDeplaces: z.number().int().nonnegative(),
+  /**
+   * `false` si toutes les pièces n'ont pas pu être déplacées en un appel (limites du Worker) :
+   * le client rappelle la route avec le même corps jusqu'à obtenir `true`.
+   */
+  termine: z.boolean(),
+});
+export type ReponseFusionPreDossier = z.infer<typeof reponseFusionPreDossierSchema>;
+
 // ---------------------------------------------------------------------------
 // Fichiers
 // ---------------------------------------------------------------------------
@@ -419,6 +442,11 @@ export const reponseStatutAriSchema = z.object({
   quotaRestant: z.number().int().nonnegative(),
   /** Le contexte de dossier pseudonymisé est autorisé. */
   contexteDossier: z.boolean(),
+  /**
+   * Fournisseurs réellement utilisables par le Worker (secret ou liaison présents), renseigné au moins pour
+   * le super administrateur (écran de configuration d'Ari). `aucun` y figure toujours. Absent : inconnu.
+   */
+  fournisseursDisponibles: z.array(z.enum(FOURNISSEURS_ARI)).optional(),
 });
 export type ReponseStatutAri = z.infer<typeof reponseStatutAriSchema>;
 

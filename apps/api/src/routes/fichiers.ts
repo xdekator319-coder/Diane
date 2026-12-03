@@ -1,0 +1,288 @@
+/**
+ * Fichiers des pièces justificatives (R2 `DOCUMENTS`, accès uniquement via l'API).
+ *
+ * PUT    /api/fichiers/:dossierId/:documentId   téléversement (corps brut, en-tête Content-Type, X-Nom-Fichier)
+ * GET    /api/fichiers/:dossierId/:documentId   téléchargement (`?apercu=1` → inline pour PDF/JPEG/PNG/WebP)
+ * DELETE /api/fichiers/:dossierId/:documentId   suppression du fichier (personnel habilité)
+ *
+ * Contrôle d'accès : le document de métadonnées est relu AVEC LE JETON DE L'APPELANT (les règles Firestore
+ * décident ; illisible → 404), puis les droits sont revérifiés avec `peut()` (défense en profondeur).
+ */
+import {
+  assainirNomFichier,
+  cleR2Fichier,
+  ENTETE_NOM_FICHIER,
+  estMimeAutorise,
+  estPersonnel,
+  parametresFichierSchema,
+  peut,
+  requeteTelechargementFichierSchema,
+  reponseTeleversementSchema,
+  TAILLE_MAX_FICHIER,
+  TYPES_MIME_APERCU,
+  verifierOctetsMagiques,
+  type ContextePermission,
+  type TypeMimeAutorise,
+} from '@diane/shared';
+import { Hono, type Context } from 'hono';
+
+import type { AppEnv } from '../env';
+import type { ActeurApi } from '../lib/acteur';
+import { ecritureAudit } from '../lib/audit';
+import { authentifier } from '../lib/auth';
+import { cheminConfig, configDepuisDoc } from '../lib/config';
+import { contexteDossier, dossierDepuisDoc, type DossierServeur } from '../lib/dossiers';
+import { ErreurHttp } from '../lib/erreurs';
+import { ErreurFirestore, HEURE_SERVEUR, SUPPRIMER, type DocFs, type Firestore } from '../lib/firestore';
+import { firestoreServeur } from '../lib/services';
+import { lireFluxBorne, lireParametres, lireRequete } from '../lib/validation';
+
+export const routesFichiers = new Hono<AppEnv>();
+
+routesFichiers.use('*', authentifier());
+
+const introuvable = (): ErreurHttp => new ErreurHttp('introuvable', 'Document introuvable.');
+
+/** Lit un document au nom de l'appelant : refus des règles ou absence → `null`. */
+export async function lireCommeAppelant(fs: Firestore, jeton: string, chemin: string): Promise<DocFs | null> {
+  try {
+    return await fs.avecJeton(jeton).lire(chemin);
+  } catch (e) {
+    if (
+      e instanceof ErreurFirestore &&
+      (e.statutHttp === 403 || e.statutHttp === 404 || e.statutHttp === 401)
+    ) {
+      return null;
+    }
+    throw e;
+  }
+}
+
+interface ContexteFichier {
+  fs: Firestore;
+  meta: DocFs;
+  dossier: DossierServeur;
+  ctx: ContextePermission;
+  documentPerm: {
+    sensibilite: 'administratif' | 'sensible';
+    visiblePortail: boolean;
+    origine: 'equipe' | 'portail';
+  };
+  portailDepot: boolean;
+}
+
+async function chargerContexte(
+  c: Context<AppEnv>,
+  dossierId: string,
+  documentId: string,
+): Promise<ContexteFichier> {
+  const fs = firestoreServeur(c.env);
+  const chemin = `dossiers/${dossierId}/documents/${documentId}`;
+  const [meta, docs] = await Promise.all([
+    lireCommeAppelant(fs, c.var.jetonIdentite, chemin),
+    fs.lireLot([`dossiers/${dossierId}`, cheminConfig('portail')]),
+  ]);
+  const docDossier = docs.get(`dossiers/${dossierId}`);
+  if (!meta || !docDossier) throw introuvable();
+  const portail = configDepuisDoc('portail', docs.get(cheminConfig('portail')));
+  const dossier = dossierDepuisDoc(docDossier);
+  const m = meta.donnees;
+  return {
+    fs,
+    meta,
+    dossier,
+    ctx: contexteDossier(dossier, { securite: c.var.configSecurite, portail }),
+    documentPerm: {
+      sensibilite: m.sensibilite === 'administratif' ? 'administratif' : 'sensible',
+      visiblePortail: m.visiblePortail === true,
+      origine: m.origine === 'equipe' ? 'equipe' : 'portail',
+    },
+    portailDepot: portail.modules.depotPieces.actif,
+  };
+}
+
+/** Droit d'écrire le fichier d'un document. */
+export function peutEcrireFichier(acteur: ActeurApi, x: ContexteFichier): boolean {
+  if (estPersonnel(acteur.role)) {
+    return peut(acteur, 'document.ecrire', { ...x.ctx, document: x.documentPerm });
+  }
+  if (acteur.role !== 'beneficiaire') return false;
+  const statut = x.meta.donnees.statut;
+  // Pièce déposée depuis le portail, ou pièce demandée par l'équipe et visible sur le portail.
+  const depotAutorise =
+    x.documentPerm.origine === 'portail' || (statut === 'demande' && x.documentPerm.visiblePortail);
+  if (!depotAutorise || statut === 'valide') return false;
+  return peut(acteur, 'document.ecrire', { ...x.ctx, document: { ...x.documentPerm, origine: 'portail' } });
+}
+
+const hex = (b: ArrayBuffer): string =>
+  [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+function nomDepuisEntete(brut: string | undefined, defaut: string): string {
+  if (!brut) return assainirNomFichier(defaut);
+  try {
+    return assainirNomFichier(decodeURIComponent(brut));
+  } catch {
+    return assainirNomFichier(defaut);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Téléversement
+// ---------------------------------------------------------------------------
+
+routesFichiers.put('/:dossierId/:documentId', async (c) => {
+  const { dossierId, documentId } = lireParametres(c, parametresFichierSchema);
+  const acteur = c.var.acteur;
+
+  // Contrôles peu coûteux d'abord (avant toute lecture du corps).
+  const mime = (c.req.header('content-type') ?? '').toLowerCase().split(';')[0]!.trim();
+  if (!estMimeAutorise(mime)) throw new ErreurHttp('type_fichier_refuse');
+  const longueurAnnoncee = Number(c.req.header('content-length') ?? '0');
+  if (longueurAnnoncee > TAILLE_MAX_FICHIER) throw new ErreurHttp('fichier_trop_volumineux');
+
+  const x = await chargerContexte(c, dossierId, documentId);
+  if (!peutEcrireFichier(acteur, x)) throw new ErreurHttp('acces_refuse');
+
+  // Taille imposée PENDANT la lecture du flux (Content-Length peut être absent ou mensonger).
+  const octets = await lireFluxBorne(
+    c.req.raw.body,
+    TAILLE_MAX_FICHIER,
+    () => new ErreurHttp('fichier_trop_volumineux'),
+  );
+  if (octets.byteLength === 0) throw new ErreurHttp('requete_invalide', 'Le fichier est vide.');
+  if (!verifierOctetsMagiques(octets.subarray(0, 8192), mime)) {
+    throw new ErreurHttp('type_fichier_refuse', 'Le contenu du fichier ne correspond pas à son type.');
+  }
+  const sha256 = hex(await crypto.subtle.digest('SHA-256', octets));
+  const nomOriginal = nomDepuisEntete(
+    c.req.header(ENTETE_NOM_FICHIER),
+    String(x.meta.donnees.nom ?? 'fichier'),
+  );
+
+  const cle = cleR2Fichier(dossierId, documentId);
+  await c.env.DOCUMENTS.put(cle, octets, {
+    httpMetadata: { contentType: mime },
+    customMetadata: { sha256 },
+  });
+
+  const statutActuel = x.meta.donnees.statut;
+  const statut = acteur.role === 'beneficiaire' || statutActuel === 'demande' ? 'depose' : statutActuel;
+  try {
+    await x.fs.ecrireLot([
+      {
+        type: 'modifier',
+        chemin: x.meta.chemin,
+        champs: {
+          fichier: { taille: octets.byteLength, mime, nomOriginal, sha256, televerseLe: HEURE_SERVEUR },
+          statut,
+          deposePar: acteur.uid,
+          modifieLe: HEURE_SERVEUR,
+          modifiePar: acteur.uid,
+        },
+        precondition: { majLe: x.meta.majLe },
+      },
+      ecritureAudit({
+        acteur,
+        action: 'modification',
+        cible: { type: 'fichier', id: documentId, dossierId },
+        details: `Fichier téléversé (${mime}, ${octets.byteLength} octets)`,
+      }),
+    ]);
+  } catch (e) {
+    if (e instanceof ErreurFirestore && e.estConflit) {
+      throw new ErreurHttp('conflit', 'Le document a été modifié entre-temps. Réessayez.');
+    }
+    throw e;
+  }
+
+  return c.json(
+    reponseTeleversementSchema.parse({
+      ok: true,
+      fichier: { taille: octets.byteLength, mime, nomOriginal, sha256 },
+    }),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Téléchargement
+// ---------------------------------------------------------------------------
+
+/** En-tête Content-Disposition sûr (repli ASCII + nom UTF-8 encodé, RFC 6266/5987). */
+export function contentDisposition(type: 'attachment' | 'inline', nom: string): string {
+  const ascii = nom.replace(/[^\x20-\x7e]/g, '_').replace(/["\\;%]/g, '_') || 'fichier';
+  const utf8 = encodeURIComponent(nom).replace(
+    /['()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+
+routesFichiers.get('/:dossierId/:documentId', async (c) => {
+  const { dossierId, documentId } = lireParametres(c, parametresFichierSchema);
+  const { apercu } = lireRequete(c, requeteTelechargementFichierSchema);
+  const acteur = c.var.acteur;
+  const x = await chargerContexte(c, dossierId, documentId);
+  if (!peut(acteur, 'document.lire', { ...x.ctx, document: x.documentPerm })) throw introuvable();
+
+  const f = x.meta.donnees.fichier as { mime?: unknown; nomOriginal?: unknown } | undefined;
+  if (!f) throw new ErreurHttp('introuvable', 'Aucun fichier n’est associé à ce document.');
+  const objet = await c.env.DOCUMENTS.get(cleR2Fichier(dossierId, documentId));
+  if (!objet) throw new ErreurHttp('introuvable', 'Fichier introuvable.');
+
+  const mimeMeta = typeof f.mime === 'string' ? f.mime.toLowerCase() : '';
+  const mime = estMimeAutorise(mimeMeta) ? mimeMeta : 'application/octet-stream';
+  const nom = assainirNomFichier(typeof f.nomOriginal === 'string' ? f.nomOriginal : 'fichier');
+  const enLigne = apercu === '1' && TYPES_MIME_APERCU.includes(mime as TypeMimeAutorise);
+
+  await x.fs.ecrireLot([
+    ecritureAudit({
+      acteur,
+      action: 'telechargement',
+      cible: { type: 'fichier', id: documentId, dossierId },
+      details: enLigne ? 'Aperçu' : 'Téléchargement',
+    }),
+  ]);
+
+  return new Response(objet.body, {
+    status: 200,
+    headers: {
+      'Content-Type': mime,
+      'Content-Length': String(objet.size),
+      'Content-Disposition': contentDisposition(enLigne ? 'inline' : 'attachment', nom),
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'",
+      'Cache-Control': 'private, no-store',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    },
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Suppression
+// ---------------------------------------------------------------------------
+
+routesFichiers.delete('/:dossierId/:documentId', async (c) => {
+  const { dossierId, documentId } = lireParametres(c, parametresFichierSchema);
+  const acteur = c.var.acteur;
+  if (!estPersonnel(acteur.role)) throw new ErreurHttp('acces_refuse');
+  const x = await chargerContexte(c, dossierId, documentId);
+  if (!peutEcrireFichier(acteur, x)) throw new ErreurHttp('acces_refuse');
+
+  await c.env.DOCUMENTS.delete(cleR2Fichier(dossierId, documentId));
+  await x.fs.ecrireLot([
+    {
+      type: 'modifier',
+      chemin: x.meta.chemin,
+      champs: { fichier: SUPPRIMER, modifieLe: HEURE_SERVEUR, modifiePar: acteur.uid },
+    },
+    ecritureAudit({
+      acteur,
+      action: 'suppression',
+      cible: { type: 'fichier', id: documentId, dossierId },
+      details: 'Fichier supprimé',
+    }),
+  ]);
+  return c.json({ ok: true as const });
+});
