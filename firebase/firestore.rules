@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// Règles provisoires : TOUT est refusé.
+// Les règles réelles (docs/ARCHITECTURE.md §3.2) remplaceront ce fichier.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

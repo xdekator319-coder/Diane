@@ -1,0 +1,10 @@
+# Copier en .dev.vars pour `npm run dev:api` (wrangler dev). Ne jamais versionner .dev.vars.
+ENVIRONMENT=dev
+# URL publique de l'application (liens dans les courriels).
+APP_URL=http://localhost:8787
+# JSON du compte de service Firebase, sur une seule ligne.
+FIREBASE_SERVICE_ACCOUNT={"type":"service_account","project_id":"diane-dossiers-sociaux","client_email":"...","private_key":"..."}
+# Facultatifs
+# RESEND_API_KEY=
+# GEMINI_API_KEY=
+# ANTHROPIC_API_KEY=

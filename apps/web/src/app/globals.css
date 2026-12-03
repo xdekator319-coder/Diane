@@ -1,0 +1,214 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Thème « Diane » : sobre et chaleureux.
+ * Primaire bleu-vert profond, fonds clairs légèrement chauds, mode sombre complet.
+ * Tous les couples texte/fond visent le contraste WCAG 2.1 AA (≥ 4,5:1 pour le texte courant).
+ */
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans:
+    var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
+    Arial, 'Noto Sans', sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+
+  /* Couleurs sémantiques propres à Diane (badges d'état, urgences). */
+  --color-succes: var(--succes);
+  --color-succes-foreground: var(--succes-foreground);
+  --color-avertissement: var(--avertissement);
+  --color-avertissement-foreground: var(--avertissement-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-urgence-faible: var(--urgence-faible);
+  --color-urgence-faible-foreground: var(--urgence-faible-foreground);
+  --color-urgence-modere: var(--urgence-modere);
+  --color-urgence-modere-foreground: var(--urgence-modere-foreground);
+  --color-urgence-eleve: var(--urgence-eleve);
+  --color-urgence-eleve-foreground: var(--urgence-eleve-foreground);
+  --color-urgence-critique: var(--urgence-critique);
+  --color-urgence-critique-foreground: var(--urgence-critique-foreground);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --radius: 0.625rem;
+
+  /* Fonds clairs, très légèrement chauds */
+  --background: oklch(0.985 0.005 85);
+  --foreground: oklch(0.22 0.02 230);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.22 0.02 230);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.22 0.02 230);
+
+  /* Bleu-vert profond (contraste ≈ 7:1 avec le blanc) */
+  --primary: oklch(0.44 0.075 200);
+  --primary-foreground: oklch(0.99 0.004 200);
+  --secondary: oklch(0.95 0.012 200);
+  --secondary-foreground: oklch(0.3 0.05 205);
+  --muted: oklch(0.955 0.007 85);
+  --muted-foreground: oklch(0.47 0.02 230);
+  --accent: oklch(0.94 0.025 195);
+  --accent-foreground: oklch(0.3 0.06 205);
+  --destructive: oklch(0.53 0.19 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.9 0.01 85);
+  --input: oklch(0.86 0.012 85);
+  --ring: oklch(0.5 0.08 200);
+
+  --succes: oklch(0.47 0.11 155);
+  --succes-foreground: oklch(0.99 0 0);
+  --avertissement: oklch(0.8 0.14 80);
+  --avertissement-foreground: oklch(0.28 0.06 60);
+  --info: oklch(0.48 0.1 245);
+  --info-foreground: oklch(0.99 0 0);
+
+  --urgence-faible: oklch(0.93 0.04 160);
+  --urgence-faible-foreground: oklch(0.32 0.07 160);
+  --urgence-modere: oklch(0.93 0.07 90);
+  --urgence-modere-foreground: oklch(0.36 0.08 70);
+  --urgence-eleve: oklch(0.88 0.08 55);
+  --urgence-eleve-foreground: oklch(0.38 0.11 45);
+  --urgence-critique: oklch(0.53 0.19 27);
+  --urgence-critique-foreground: oklch(0.99 0 0);
+
+  --chart-1: oklch(0.5 0.08 200);
+  --chart-2: oklch(0.72 0.13 75);
+  --chart-3: oklch(0.62 0.14 35);
+  --chart-4: oklch(0.5 0.1 265);
+  --chart-5: oklch(0.6 0.09 145);
+
+  --sidebar: oklch(0.97 0.008 200);
+  --sidebar-foreground: oklch(0.24 0.02 230);
+  --sidebar-primary: oklch(0.44 0.075 200);
+  --sidebar-primary-foreground: oklch(0.99 0.004 200);
+  --sidebar-accent: oklch(0.93 0.02 200);
+  --sidebar-accent-foreground: oklch(0.26 0.05 205);
+  --sidebar-border: oklch(0.9 0.012 200);
+  --sidebar-ring: oklch(0.5 0.08 200);
+}
+
+.dark {
+  --background: oklch(0.18 0.015 220);
+  --foreground: oklch(0.95 0.006 85);
+  --card: oklch(0.22 0.016 220);
+  --card-foreground: oklch(0.95 0.006 85);
+  --popover: oklch(0.22 0.016 220);
+  --popover-foreground: oklch(0.95 0.006 85);
+
+  --primary: oklch(0.76 0.09 195);
+  --primary-foreground: oklch(0.18 0.03 210);
+  --secondary: oklch(0.28 0.025 210);
+  --secondary-foreground: oklch(0.94 0.01 200);
+  --muted: oklch(0.26 0.016 220);
+  --muted-foreground: oklch(0.74 0.015 220);
+  --accent: oklch(0.3 0.035 200);
+  --accent-foreground: oklch(0.95 0.01 200);
+  --destructive: oklch(0.7 0.17 25);
+  --destructive-foreground: oklch(0.18 0.02 25);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 18%);
+  --ring: oklch(0.7 0.09 195);
+
+  --succes: oklch(0.74 0.13 155);
+  --succes-foreground: oklch(0.18 0.03 155);
+  --avertissement: oklch(0.82 0.13 80);
+  --avertissement-foreground: oklch(0.22 0.05 60);
+  --info: oklch(0.74 0.11 245);
+  --info-foreground: oklch(0.18 0.03 245);
+
+  --urgence-faible: oklch(0.32 0.05 160);
+  --urgence-faible-foreground: oklch(0.9 0.06 160);
+  --urgence-modere: oklch(0.36 0.06 85);
+  --urgence-modere-foreground: oklch(0.92 0.08 90);
+  --urgence-eleve: oklch(0.38 0.08 50);
+  --urgence-eleve-foreground: oklch(0.92 0.07 55);
+  --urgence-critique: oklch(0.65 0.19 27);
+  --urgence-critique-foreground: oklch(0.15 0.03 27);
+
+  --chart-1: oklch(0.72 0.1 195);
+  --chart-2: oklch(0.8 0.13 80);
+  --chart-3: oklch(0.7 0.14 35);
+  --chart-4: oklch(0.7 0.11 265);
+  --chart-5: oklch(0.72 0.1 145);
+
+  --sidebar: oklch(0.2 0.016 220);
+  --sidebar-foreground: oklch(0.94 0.006 85);
+  --sidebar-primary: oklch(0.76 0.09 195);
+  --sidebar-primary-foreground: oklch(0.18 0.03 210);
+  --sidebar-accent: oklch(0.28 0.025 210);
+  --sidebar-accent-foreground: oklch(0.95 0.01 200);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.7 0.09 195);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  /* Focus clavier toujours visible (WCAG 2.4.7) */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Diane">
+  <defs>
+    <linearGradient id="fond" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a7a80"/>
+      <stop offset="1" stop-color="#0f5f66"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112.64" fill="url(#fond)"/>
+  <path fill="#fffaf2" fill-rule="evenodd" d="M153.6 128H240.64A128 128 0 0 1 240.64 384H153.6ZM202.24 176.64H240.64A79.36 79.36 0 0 1 240.64 335.36H202.24Z"/>
+  <circle cx="363.52" cy="358.4" r="24.576" fill="#f0b054"/>
+</svg>

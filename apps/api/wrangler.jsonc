@@ -1,0 +1,28 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Worker « diane » : API Hono sous /api/* + assets statiques de la PWA (apps/web/out).
+  "name": "diane",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../web/out",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash",
+    "run_worker_first": ["/api/*"],
+  },
+  "r2_buckets": [{ "binding": "DOCUMENTS", "bucket_name": "diane-documents" }],
+  "ai": { "binding": "AI" },
+  "triggers": {
+    // Chaque heure : rappels de rendez-vous. Chaque jour à 9 h UTC : inactivité, échéances, statistiques.
+    "crons": ["0 * * * *", "0 9 * * *"],
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "diane-dossiers-sociaux",
+    "ENVIRONMENT": "production",
+  },
+  "observability": { "enabled": true },
+  // Secrets (jamais dans le dépôt) : wrangler secret put FIREBASE_SERVICE_ACCOUNT
+  // Optionnels : RESEND_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY.
+}

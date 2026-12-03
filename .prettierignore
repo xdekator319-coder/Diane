@@ -1,0 +1,17 @@
+node_modules/
+package-lock.json
+.next/
+out/
+dist/
+coverage/
+.wrangler/
+.firebase/
+.tools/
+playwright-report/
+test-results/
+apps/web/public/sw.js
+apps/web/public/workbox-*.js
+apps/api/worker-configuration.d.ts
+docs/
+LICENSE
+*.md

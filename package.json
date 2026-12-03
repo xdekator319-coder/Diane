@@ -1,0 +1,45 @@
+{
+  "name": "diane",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Diane — gestion de dossiers sociaux et suivi de l'accompagnement (PWA)",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "firebase"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev:web": "npm run dev -w @diane/web",
+    "dev:api": "npm run dev -w @diane/api",
+    "build": "npm run build -w @diane/web && node scripts/verifier-build.mjs",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint . && npm run lint -w @diane/web",
+    "test": "npm run test -w @diane/shared && npm run test -w @diane/api",
+    "test:regles": "node scripts/test-regles.mjs",
+    "format": "prettier --write .",
+    "format:verifier": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "firebase-tools": "^15.38.0",
+    "globals": "^16.4.0",
+    "prettier": "^3.10.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "wrangler": "^4.170.0"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "workerd": true,
+    "re2": false,
+    "protobufjs": false,
+    "core-js": false,
+    "@firebase/util": false
+  }
+}

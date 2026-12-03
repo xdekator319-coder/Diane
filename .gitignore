@@ -1,0 +1,47 @@
+# dépendances
+node_modules/
+
+# builds
+.next/
+out/
+dist/
+.wrangler/
+.turbo/
+*.tsbuildinfo
+next-env.d.ts
+
+# secrets et configuration locale — ne jamais versionner
+.env
+.env.*
+!.env.example
+!apps/web/.env.production
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*service-account*.json
+*serviceAccount*.json
+*-adminsdk-*.json
+*.pem
+*.key
+
+# outils locaux (JDK portable pour les émulateurs, etc.)
+.tools/
+
+# Firebase
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+*-debug.log
+
+# tests
+coverage/
+playwright-report/
+test-results/
+
+# divers
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
