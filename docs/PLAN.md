@@ -26,6 +26,25 @@ et sur des répertoires disjoints pour éviter les conflits.
 | **5 — Audits** (2 agents indépendants) | **Audit qualité** (exactitude fonctionnelle vs cahier des charges, robustesse, accessibilité, performance, dette). **Audit sécurité** (règles, API, authentification, fichiers, XSS/CSP, secrets, vie privée, Ari) | Deux rapports classés par gravité (`docs/audits/`) |
 | **6 — Correctifs** | Correction des constats critiques/élevés/moyens, tests de non-régression, redéploiement, mise à jour de la documentation | Constats traités ou explicitement reportés avec justification |
 
+## État des vagues 5 et 6
+
+- **Vague 5 — réalisée** (décembre 2026). Rapports : [`audits/AUDIT-QUALITE.md`](audits/AUDIT-QUALITE.md)
+  (66 constats : 1 critique, 11 élevés ; verdict « prêt pour une démonstration, pas encore pour l'exploitation »)
+  et [`audits/AUDIT-SECURITE.md`](audits/AUDIT-SECURITE.md) (36 constats : 1 élevé, 14 moyens ; risque global
+  moyen à élevé). Les rapports restent figés : ils décrivent l'état audité.
+- **Vague 6 — réalisée par lots parallèles** (règles Firestore, API, interface, partagé, documentation et
+  exploitation). Lot « documentation, exploitation, CI » : sauvegarde et restauration chiffrées
+  (`scripts/sauvegarde.mjs`, `scripts/restaurer.mjs` ; Q-09, Q-23), [`SECURITE.md`](SECURITE.md) et
+  [`../SECURITY.md`](../SECURITY.md) (S-28, Q-35), [`VIE-PRIVEE.md`](VIE-PRIVEE.md) et correction de la
+  résidence des données (S-12, volet documentaire de S-11), liste de contrôle de mise en production (S-30,
+  S-32, S-33), supervision (Q-22, Q-24), CI durcie (S-22, Q-43 partiel, S-23 documenté). L'état de chaque
+  constat de code se lit dans l'historique du dépôt ; un constat non mentionné dans un commit de correctif doit
+  être considéré comme **ouvert**.
+- **Reportés ou à la charge de l'organisme** : réécriture éventuelle de l'historique git (S-31, décision du
+  propriétaire) ; paramètres de console, domaine propre, EFVP et ententes (liste de contrôle,
+  [`DEPLOIEMENT.md` § 10](DEPLOIEMENT.md#10-liste-de-contrôle-de-mise-en-production)) ; couverture de tests et
+  parcours de bout en bout (Q-43).
+
 ## Couverture du cahier des charges
 
 | Section | Où |

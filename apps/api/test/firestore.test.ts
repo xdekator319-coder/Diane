@@ -174,4 +174,28 @@ describe('client Firestore sur le simulateur', () => {
     expect(res).toBe(100);
     expect(sim.lire('c/a')).toEqual({ n: 101, t: [] });
   });
+
+  it('lecture transactionnelle par batchGet (jamais de GET ?transaction=, qui bloque l’émulateur)', async () => {
+    const sim = new Simulateur().installer();
+    const fs = new Firestore({ projectId: PROJET, jeton: () => JETON_SERVEUR });
+    await fs.ecrireLot([{ type: 'creer', chemin: 'c/a', donnees: { n: 1 } }]);
+    const fetchSimule = globalThis.fetch;
+    const appels: string[] = [];
+    globalThis.fetch = ((entree: RequestInfo | URL, init?: RequestInit) => {
+      const url = entree instanceof Request ? entree.url : String(entree);
+      appels.push(`${init?.method ?? (entree instanceof Request ? entree.method : 'GET')} ${url}`);
+      return fetchSimule(entree, init);
+    }) as typeof fetch;
+    try {
+      const lus = await fs.transaction(async (tx) => [await tx.lire('c/a'), await tx.lire('c/absent')]);
+      expect(lus[0]?.donnees).toEqual({ n: 1 });
+      expect(lus[0]?.chemin).toBe('c/a');
+      expect(lus[1]).toBeNull();
+    } finally {
+      globalThis.fetch = fetchSimule;
+    }
+    expect(appels.some((a) => a.includes('transaction='))).toBe(false);
+    expect(appels.filter((a) => a.includes(':batchGet'))).toHaveLength(2);
+    expect(sim.lire('c/a')).toEqual({ n: 1 });
+  });
 });

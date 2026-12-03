@@ -84,6 +84,16 @@ describe.skipIf(!SOUS_EMULATEUR)('plan, messagerie et modules du portail', () =>
       );
     });
 
+    it('marqueur « demo » : document démo modifiable, marqueur jamais posé ni changé par un client', async () => {
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/D1/etapes/s1'), { demo: true }));
+      const db = bd(t.env, 'intervenant');
+      const maj = auditMaj(uidDe('intervenant'));
+      await ok(updateDoc(doc(db, 'dossiers/D1/etapes/s1'), { statut: 'atteint', ...maj }));
+      await ko(updateDoc(doc(db, 'dossiers/D1/etapes/s1'), { demo: false, ...maj }));
+      await ko(updateDoc(doc(db, 'dossiers/D1/etapes/s2'), { demo: true, ...maj }));
+      await ko(setDoc(doc(db, 'dossiers/D1/objectifs/n'), { ...objectif('intervenant'), demo: true }));
+    });
+
     it.each<CleActeur>(['adminRestreint', 'accueil', 'intervenantHors', 'beneficiaire'])(
       '%s n’écrit pas le plan',
       async (a) => {

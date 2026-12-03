@@ -176,7 +176,7 @@ export function OngletNotes({
         <ol className="space-y-6" aria-label="Notes, de la plus récente à la plus ancienne">
           {groupes.map((g) => (
             <li key={g.jour}>
-              <h3 className="bg-background/95 text-muted-foreground sticky top-0 z-10 py-1 text-sm font-semibold capitalize backdrop-blur">
+              <h3 className="bg-background/95 text-muted-foreground sticky top-0 z-10 py-1 text-sm font-semibold backdrop-blur first-letter:uppercase">
                 <time dateTime={g.jour}>{libelleJour(g.jour, aujourdhui, hier)}</time>
               </h3>
               <ol className="mt-2 space-y-3">

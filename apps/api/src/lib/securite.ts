@@ -25,14 +25,19 @@ export function appliquerEntetesBase(h: Headers): void {
   for (const [k, v] of Object.entries(ENTETES_SECURITE_BASE)) h.set(k, v);
 }
 
-export function politiqueCsp(nonce: string): string {
+/**
+ * `emulateurs` : origines locales des émulateurs Firebase, ajoutées à `connect-src` UNIQUEMENT en
+ * développement (`ENVIRONMENT === 'dev'`) ; jamais en production.
+ */
+export function politiqueCsp(nonce: string, emulateurs: readonly string[] = []): string {
+  const locales = emulateurs.map((h) => ` http://${h}`).join('');
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com",
+    `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com${locales}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "frame-src 'none'",
@@ -103,7 +108,13 @@ export async function servirPage(requete: Request, env: Env): Promise<Response> 
   const nonce = genererNonce();
   const h = new Headers(rep.headers);
   appliquerEntetesBase(h);
-  h.set('Content-Security-Policy', politiqueCsp(nonce));
+  const emulateurs =
+    env.ENVIRONMENT === 'dev'
+      ? [env.FIRESTORE_EMULATOR_HOST, env.FIREBASE_AUTH_EMULATOR_HOST].filter(
+          (x): x is string => typeof x === 'string' && /^(127\.0\.0\.1|localhost):\d+$/.test(x),
+        )
+      : [];
+  h.set('Content-Security-Policy', politiqueCsp(nonce, emulateurs));
   h.set('Cache-Control', 'no-cache, private');
   h.delete('etag');
   h.delete('last-modified');

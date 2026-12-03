@@ -27,7 +27,8 @@ export function EnregistrementServiceWorker() {
         },
       });
     });
-    void wb.register();
+    // L'application reste utilisable sans service worker (navigateur intégré, mode privé strict…).
+    wb.register().catch(() => undefined);
   }, []);
 
   return null;

@@ -26,7 +26,7 @@ const { count, size, warnings } = await generateSW({
   mode: 'production',
   globDirectory: out,
   globPatterns: ['**/*.{html,js,css,txt,woff2,png,svg,webmanifest,ico}'],
-  globIgnores: ['sw.js', 'sw.js.map', 'workbox-*.js', 'workbox-*.js.map'],
+  globIgnores: ['sw.js', 'sw.js.map', 'workbox-*.js', 'workbox-*.js.map', '**/__next.*/**/*'],
   swDest: join(out, 'sw.js'),
   inlineWorkboxRuntime: true,
   sourcemap: false,

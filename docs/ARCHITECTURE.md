@@ -13,11 +13,12 @@
 | Routes dynamiques | **Paramètres de requête** (`/dossiers/fiche?id=…`), jamais de segment dynamique `[id]` | Contrainte de l'export statique. |
 | Auth | Firebase Authentication **avec Identity Platform** (palier Spark, 3 000 UAJ) : courriel + mot de passe, **2FA TOTP** natif | Le TOTP exige Identity Platform ; gratuit. L'inscription côté client est **désactivée** au niveau du projet : tout compte est créé par l'API. |
 | Rôles | Custom Claim `role` (posé par l'API) **et** document `utilisateurs/{uid}` (rôle, actif, permissions granulaires). Les règles exigent la concordance des deux. | Claims = infalsifiables et conformes au cahier des charges ; document = effet **temps réel** (révocation, permissions, désactivation). |
-| Base de données | Cloud Firestore, région **northamerica-northeast1 (Montréal)**, cache persistant hors-ligne | Résidence des données au Canada. |
-| Fichiers | Cloudflare **R2** (`diane-documents`, indication de localisation Amérique du Nord Est), accès **uniquement via l'API** | Contrôle d'accès et journalisation côté serveur ; chiffrement au repos AES-256 natif R2. |
+| Base de données | Cloud Firestore, région **northamerica-northeast1 (Montréal)**, cache persistant hors-ligne | Données de dossiers stockées au Canada (Montréal). Les autres services ne le sont pas : voir la ligne « Résidence » ci-dessous. |
+| Fichiers | Cloudflare **R2** (`diane-documents`, indication de localisation Amérique du Nord Est — meilleur effort, sans garantie de pays), accès **uniquement via l'API** | Contrôle d'accès et journalisation côté serveur ; chiffrement au repos AES-256 natif R2. |
+| Résidence | **Pas de résidence canadienne de bout en bout.** Firestore : Montréal. Firebase Authentication / Identity Platform : traitement aux États-Unis. Workers : exécution sur le réseau mondial de Cloudflare. R2 : Amérique du Nord, sans juridiction canadienne disponible. Resend et fournisseurs d'IA externes : hors Canada | Détail par sous-traitant et obligations (EFVP, Loi 25 art. 17) : [`VIE-PRIVEE.md`](VIE-PRIVEE.md) § 2. Toute nouvelle dépendance traitant des données doit y être ajoutée. |
 | API | Worker **Hono** (`apps/api`), même origine que la PWA sous `/api/*` | Pas de CORS ; CSP stricte. Firestore/Identity Toolkit appelés en REST avec un compte de service (firebase-admin ne tourne pas sur Workers). |
 | Courriel | Resend (adaptateur), activé seulement si le secret `RESEND_API_KEY` existe ; sinon les envois sont consignés « non envoyés » | Pas de compte Resend imposé pour démarrer. Les SMS ne sont pas inclus (payants) : interface `CanalNotification` prête. |
-| IA « Ari » | Assistante intégrée, fournisseur interchangeable : `workers-ai` (défaut, gratuit), `gemini`, `anthropic` | Le choix Gemini / Claude sera fait plus tard ; voir §9. |
+| IA « Ari » | Assistante intégrée, fournisseur interchangeable : `workers-ai` (défaut, gratuit), `gemini`, `anthropic` | Fournisseurs externes seulement après EFVP, jamais en palier gratuit réutilisant les données ; voir §9 et [`VIE-PRIVEE.md`](VIE-PRIVEE.md) § 5. |
 | Langue | Interface en français (Canada). Identifiants de domaine en français sans accents (`dossiers`, `rendezVous`), code technique en anglais usuel. | Vocabulaire métier partagé avec le cahier des charges. |
 | Licence | AGPL-3.0-or-later | Outil d'intérêt général : les améliorations hébergées restent ouvertes. |
 
@@ -34,7 +35,7 @@ firebase/firestore.rules     règles de sécurité
 firebase/firestore.indexes.json
 firebase/tests/              tests des règles (émulateur)
 firebase.json, .firebaserc
-scripts/                     amorçage super admin, données de démonstration, utilitaires
+scripts/                     amorçage super admin, données de démonstration, sauvegarde/restauration chiffrées, utilitaires
 docs/
 ```
 
@@ -295,7 +296,7 @@ Variables : `FIREBASE_PROJECT_ID`, `ENVIRONMENT` (`production` | `dev`), `APP_UR
 
 - Firestore `persistentLocalCache` + gestionnaire multi-onglets : lecture des dossiers déjà consultés ou marqués « disponibles hors-ligne » (pré-chargement des sous-collections), écritures mises en file et synchronisées au retour du réseau.
 - File de téléversement hors-ligne (IndexedDB) chiffrée avec une clé AES-GCM 256 non extractible (WebCrypto).
-- Le cache Firestore n'est pas chiffré par le SDK : la protection repose sur le chiffrement du disque de l'appareil, le verrouillage après inactivité, et la **purge du cache à la déconnexion** (`clearIndexedDbPersistence`). Limite documentée dans `docs/SECURITE.md`.
+- Le cache Firestore n'est pas chiffré par le SDK : la protection repose sur le chiffrement du disque de l'appareil, le verrouillage après inactivité, et la **purge du cache à la déconnexion** (`clearIndexedDbPersistence`). Limite et consignes : [`SECURITE.md`](SECURITE.md) § 3.
 - Service worker : pré-cache de l'export statique ; `/api/*` jamais mis en cache.
 
 ## 8. Journal d'audit
@@ -322,5 +323,6 @@ Technique : `apps/api/src/ari/` (interface `FournisseurIA`, adaptateurs `workers
 
 ## 10. Qualité
 
-TypeScript strict partout ; ESLint + Prettier ; tests Vitest (`packages/shared`, `apps/api`), tests des règles sur l'émulateur Firestore (`firebase/tests`), CI GitHub Actions (lint, types, tests, build).
+TypeScript strict partout ; ESLint + Prettier ; tests Vitest (`packages/shared`, `apps/api`), tests des règles sur l'émulateur Firestore (`firebase/tests`), CI GitHub Actions (lint, types, tests, build, audit des dépendances de production ; actions épinglées par empreinte, Dependabot).
+Sauvegarde et reprise : `scripts/sauvegarde.mjs` / `scripts/restaurer.mjs`, procédure dans [`DEPLOIEMENT.md`](DEPLOIEMENT.md) § 8.
 Aucun secret, aucune donnée personnelle réelle et aucune adresse courriel réelle dans le dépôt (public).

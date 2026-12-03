@@ -21,6 +21,9 @@
     "lint": "eslint . && npm run lint -w @diane/web",
     "test": "npm run test -w @diane/shared && npm run test -w @diane/api && npm run test -w @diane/web",
     "test:regles": "node scripts/test-regles.mjs",
+    "sauvegarde": "node scripts/sauvegarde.mjs",
+    "restaurer": "node scripts/restaurer.mjs",
+    "audit:dependances": "node .github/scripts/audit-dependances.mjs",
     "format": "prettier --write .",
     "format:verifier": "prettier --check ."
   },

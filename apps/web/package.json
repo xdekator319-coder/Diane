@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "next build && node scripts/generer-sw.mjs",
+    "build": "next build && node scripts/aplatir-segments.mjs && node scripts/generer-sw.mjs",
     "icones": "node scripts/generer-icones.mjs",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",

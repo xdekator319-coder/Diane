@@ -462,9 +462,14 @@ export class Firestore {
     chemin: string,
     o: { transaction?: string } = {},
   ): Promise<DocFs<T> | null> {
-    const q = o.transaction ? `?transaction=${encodeURIComponent(o.transaction)}` : '';
+    // En transaction : batchGet (corps JSON) plutôt que GET `?transaction=` — l'émulateur Firestore ne répond
+    // jamais à un GET transactionnel (requête bloquée indéfiniment), alors que batchGet est servi partout.
+    if (o.transaction) {
+      const lot = await this.lireLot([chemin], o);
+      return (lot.get(chemin) ?? null) as DocFs<T> | null;
+    }
     try {
-      const d = await this.appeler<DocumentRest>('GET', `${this.nom(chemin)}${q}`);
+      const d = await this.appeler<DocumentRest>('GET', this.nom(chemin));
       return this.versDoc<T>(d);
     } catch (e) {
       if (e instanceof ErreurFirestore && e.statutHttp === 404) return null;

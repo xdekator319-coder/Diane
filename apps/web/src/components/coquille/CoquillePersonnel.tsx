@@ -193,12 +193,14 @@ export function CoquillePersonnel({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider>
       <BarreLaterale />
-      <SidebarInset>
+      {/* min-w-0 : sans lui, un élément large (tableau) impose sa largeur minimale à la colonne
+          flex et fait déborder toute la page au lieu de défiler dans son propre conteneur. */}
+      <SidebarInset className="min-w-0">
         <BarreSuperieure />
         <main
           id="contenu-principal"
           tabIndex={-1}
-          className="flex-1 p-4 pb-24 outline-none md:p-6 md:pb-8 lg:p-8"
+          className="min-w-0 flex-1 p-4 pb-24 outline-none md:p-6 md:pb-8 lg:p-8"
         >
           {children}
         </main>

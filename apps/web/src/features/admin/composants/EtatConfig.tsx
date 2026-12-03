@@ -43,7 +43,14 @@ export function EtatConfig({
 export function DerniereModification({ config }: { config: Partial<TypesConfig[NomConfig]> | null }) {
   const { parUid } = useMembresEquipe();
   if (!config?.modifieLe) {
-    return <p className="text-muted-foreground text-sm">Valeurs par défaut (jamais modifiées).</p>;
+    // Document absent → valeurs par défaut du contrat ; document présent sans horodatage → posé à l'amorçage.
+    return (
+      <p className="text-muted-foreground text-sm">
+        {config
+          ? 'Configuration initiale (jamais modifiée depuis l’interface).'
+          : 'Valeurs par défaut (jamais modifiées).'}
+      </p>
+    );
   }
   const auteur = config.modifiePar ? parUid.get(config.modifiePar) : undefined;
   return (

@@ -37,8 +37,8 @@ export function DialogueLien({ lien, onFermer }: { lien: string | null; onFermer
         <DialogHeader>
           <DialogTitle>Lien de définition du mot de passe</DialogTitle>
           <DialogDescription>
-            Le courriel n’a pas pu être envoyé (service de courriel non configuré ou indisponible).
-            Transmettez ce lien à la personne par un canal sûr, en main propre de préférence.
+            Aucun courriel n’a été envoyé (envoi non demandé, ou service de courriel non configuré ou
+            indisponible). Transmettez ce lien à la personne par un canal sûr, en main propre de préférence.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2">

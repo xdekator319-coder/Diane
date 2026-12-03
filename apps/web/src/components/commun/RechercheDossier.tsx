@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { BadgeStatutDossier, BadgeUrgence } from '@/components/commun/Badges';
 import { Button } from '@/components/ui/button';
 import {
+  Command,
   CommandDialog,
   CommandEmpty,
   CommandGroup,
@@ -94,45 +95,49 @@ export function RechercheDossier({ ouvert, onOuvertChange, surSelection }: Reche
       description="Nom, prénom, numéro de dossier, téléphone ou date de naissance (AAAA-MM-JJ)."
       showCloseButton
     >
-      <CommandInput
-        value={saisie}
-        onValueChange={setSaisie}
-        placeholder="Nom, numéro, téléphone, date de naissance…"
-        aria-label="Rechercher un dossier"
-      />
-      <CommandList>
-        {jeton === null ? (
-          <p className="text-muted-foreground px-3 py-6 text-center text-sm">
-            Saisissez au moins deux caractères : nom, prénom, numéro (D-…), téléphone ou date de naissance.
-          </p>
-        ) : (
-          <CommandEmpty>
-            {chargement
-              ? 'Recherche…'
-              : erreur
-                ? erreur.message
-                : 'Aucun dossier ne correspond à votre recherche.'}
-          </CommandEmpty>
-        )}
-        {resultats.length > 0 && (
-          <CommandGroup heading="Dossiers">
-            {resultats.map((d) => (
-              <CommandItem key={d.id} value={d.id} onSelect={() => choisir(d)} className="min-h-11">
-                <FolderSearchIcon aria-hidden />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-medium">{nomComplet(d.identite)}</span>
-                  <span className="text-muted-foreground text-xs">
-                    {d.numero}
-                    {d.identite.dateNaissance ? ` · né·e le ${d.identite.dateNaissance}` : ''}
-                  </span>
-                </div>
-                <BadgeUrgence urgence={d.urgenceGlobale} />
-                <BadgeStatutDossier statut={d.statut} />
-              </CommandItem>
-            ))}
-          </CommandGroup>
-        )}
-      </CommandList>
+      {/* `CommandDialog` ne fournit pas le contexte cmdk : sans `<Command>`, l'ouverture plante l'onglet.
+          Filtrage déjà fait par la requête Firestore : pas de filtre local de cmdk (valeurs = identifiants). */}
+      <Command shouldFilter={false}>
+        <CommandInput
+          value={saisie}
+          onValueChange={setSaisie}
+          placeholder="Nom, numéro, téléphone, date de naissance…"
+          aria-label="Rechercher un dossier"
+        />
+        <CommandList>
+          {jeton === null ? (
+            <p className="text-muted-foreground px-3 py-6 text-center text-sm">
+              Saisissez au moins deux caractères : nom, prénom, numéro (D-…), téléphone ou date de naissance.
+            </p>
+          ) : (
+            <CommandEmpty>
+              {chargement
+                ? 'Recherche…'
+                : erreur
+                  ? erreur.message
+                  : 'Aucun dossier ne correspond à votre recherche.'}
+            </CommandEmpty>
+          )}
+          {resultats.length > 0 && (
+            <CommandGroup heading="Dossiers">
+              {resultats.map((d) => (
+                <CommandItem key={d.id} value={d.id} onSelect={() => choisir(d)} className="min-h-11">
+                  <FolderSearchIcon aria-hidden />
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-medium">{nomComplet(d.identite)}</span>
+                    <span className="text-muted-foreground text-xs">
+                      {d.numero}
+                      {d.identite.dateNaissance ? ` · né·e le ${d.identite.dateNaissance}` : ''}
+                    </span>
+                  </div>
+                  <BadgeUrgence urgence={d.urgenceGlobale} />
+                  <BadgeStatutDossier statut={d.statut} />
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
+        </CommandList>
+      </Command>
     </CommandDialog>
   );
 }

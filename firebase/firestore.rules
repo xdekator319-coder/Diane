@@ -158,8 +158,11 @@ service cloud.firestore {
         && n.modifiePar == request.auth.uid && n.modifieLe == request.time;
     }
 
+    // Le marqueur `demo` des données de démonstration (scripts/donnees-demo.mjs, purge ciblée) est toléré
+    // s'il existe déjà et reste inchangé : sans cela, aucun document démo n'est modifiable. Jamais posé par un client.
     function cles(n, autorisees) {
-      return n.keys().hasOnly(autorisees);
+      return n.keys().removeAll(['demo']).hasOnly(autorisees)
+        && (!('demo' in n) || (resource != null && resource.data.get('demo', null) == n.demo));
     }
 
     function modifies(a, n) {
