@@ -13,7 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { useAuth } from '@/lib/auth';
+import { nomCompletProfil, useAuth } from '@/lib/auth';
 import { estEnLigne } from '@/lib/hors-ligne';
 
 import { creerNote } from './donnees';
@@ -59,7 +59,7 @@ export function SaisieRapideNote({ dossier, surOuvrirComplet }: SaisieRapideNote
     creerNote({
       dossier,
       saisie: { ...saisie, date: new Date() },
-      auteur: { uid: acteur.uid, nom: profil ? `${profil.prenom} ${profil.nom}`.trim() : '' },
+      auteur: { uid: acteur.uid, nom: nomCompletProfil(profil) },
       majDernierContact: peut('dossier.modifierBase', contexteDossier),
     });
     toast.success('Note enregistrée', {

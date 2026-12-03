@@ -98,14 +98,18 @@ describe('S-27 / Q-29 : pré-demande', () => {
       env,
     );
 
-  it('S-27 : les adresses non vérifiées ne consomment que la moitié du quota mensuel', async () => {
-    activerAutoInscription(4);
+  it('S-27 : adresse non vérifiée → 403 sans consommer le quota ; quota mensuel des adresses vérifiées', async () => {
+    activerAutoInscription(2);
     for (let i = 1; i <= 4; i++) sim.utilisateur(`b${i}`, { role: 'beneficiaire' });
-    expect((await deposer('b1', false, '198.51.100.1')).status).toBe(201);
-    expect((await deposer('b2', false, '198.51.100.2')).status).toBe(201);
-    const refus = await deposer('b3', false, '198.51.100.3');
-    expect(refus.status).toBe(429);
-    expect((await deposer('b4', true, '198.51.100.4')).status).toBe(201);
+    expect((await deposer('b1', true, '198.51.100.1')).status).toBe(201);
+    const nonVerifiee = await deposer('b2', false, '198.51.100.2');
+    expect(nonVerifiee.status).toBe(403);
+    expect(((await nonVerifiee.json()) as { erreur: { message: string } }).erreur.message).toMatch(
+      /Confirmez/,
+    );
+    expect(sim.lire('utilisateurs/b2')?.dossierId).toBeUndefined();
+    expect((await deposer('b3', true, '198.51.100.3')).status).toBe(201);
+    expect((await deposer('b4', true, '198.51.100.4')).status).toBe(429);
   });
 
   it('Q-29 : nouvelle demande possible après un refus (hors fusion), pas après une fusion', async () => {
@@ -122,7 +126,13 @@ describe('S-01 a : liaison d’un compte existant', () => {
   it('refusée si l’adresse du compte n’est pas vérifiée', async () => {
     sim.utilisateur('int1', { role: 'intervenant' });
     sim.utilisateur('ben9', { role: 'beneficiaire' }, { emailVerified: false });
-    sim.poser('dossiers/d1', { numero: 'D-1', statut: 'actif', equipeIds: ['int1'], referentId: 'int1' });
+    sim.poser('dossiers/d1', {
+      numero: 'D-1',
+      statut: 'actif',
+      equipeIds: ['int1'],
+      referentId: 'int1',
+      coordonnees: { courriel: 'ben9@exemple.test' },
+    });
     const r = await app.request(
       '/api/portail/acces',
       requeteJson('POST', await jetonId({ uid: 'int1', role: 'intervenant', totp: true }), {

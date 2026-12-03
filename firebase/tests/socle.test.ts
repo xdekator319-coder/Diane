@@ -151,10 +151,10 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
       await ko(getDoc(doc(bd(t.env, 'accueil'), 'dossiers/D1')));
     });
 
-    it('non connecté : tout est refusé sauf config/portail et config/organisme', async () => {
+    it('non connecté : tout est refusé, config/portail et config/organisme compris (N-07)', async () => {
       const db = anonyme(t.env);
-      await ok(getDoc(doc(db, 'config/portail')));
-      await ok(getDoc(doc(db, 'config/organisme')));
+      await ko(getDoc(doc(db, 'config/portail')));
+      await ko(getDoc(doc(db, 'config/organisme')));
       await ko(getDoc(doc(db, 'config/securite')));
       await ko(getDoc(doc(db, 'config/ari')));
       await ko(getDoc(doc(db, 'dossiers/D1')));
@@ -235,11 +235,24 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
   });
 
   describe('config/*', () => {
-    it('securite et ari : tout utilisateur connecté', async () => {
-      for (const a of ['superadmin', 'intervenant', 'benevole', 'beneficiaire', 'sans2fa'] as const) {
-        await ok(getDoc(doc(bd(t.env, a), 'config/securite')));
-        await ok(getDoc(doc(bd(t.env, a), 'config/ari')));
+    it('portail, organisme, securite et ari : tout utilisateur connecté (N-07 : jamais anonyme)', async () => {
+      for (const a of [
+        'superadmin',
+        'intervenant',
+        'benevole',
+        'beneficiaire',
+        'beneficiaireSansDossier',
+        'sans2fa',
+      ] as const) {
+        for (const nom of ['portail', 'organisme', 'securite', 'ari']) {
+          await ok(getDoc(doc(bd(t.env, a), `config/${nom}`)));
+        }
       }
+      await ko(getDoc(doc(anonyme(t.env), 'config/organisme')));
+    });
+
+    it('les modules du portail restent évalués pour un bénéficiaire (get() interne, pas la règle de lecture)', async () => {
+      await ok(getDocs(collection(bd(t.env, 'beneficiaire'), 'dossiers/D1/messages')));
     });
 
     it('document de configuration inconnu et liste : refusés', async () => {

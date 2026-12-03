@@ -22,7 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { useAuth } from '@/lib/auth';
+import { nomCompletProfil, useAuth } from '@/lib/auth';
 import { formaterDate, formaterHeure, versDate } from '@/lib/dates';
 import { modifierDocument, nouveauLot, refs, validerLot } from '@/lib/firestore';
 import { useEtatReseau } from '@/lib/hors-ligne';
@@ -181,7 +181,7 @@ export function FilMessages({
     if (!uid || !profil) return;
     setErreur(null);
     setTexte('');
-    const nom = `${profil.prenom} ${profil.nom}`.trim();
+    const nom = nomCompletProfil(profil);
     envoyerMessage({ dossier, auteur: { uid, cote, nom }, contenu, messagerieActive }).catch(() => {
       // Le message est rendu à la personne pour qu'elle puisse réessayer.
       setTexte((actuel) => actuel || contenu);

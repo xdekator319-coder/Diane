@@ -20,6 +20,17 @@ export interface ActeurJournal {
   uid: string;
   role: Role;
   nom?: string;
+  /** Dossier lié au compte (bénéficiaire) : sans dossier, aucune entrée n'est permise (N-07). */
+  dossierId?: string | null;
+}
+
+/**
+ * N-07 : un bénéficiaire sans dossier lié (compte auto-inscrit) ne peut créer aucune entrée d'audit (règles) ;
+ * ses actions sensibles sont journalisées par l'API. On n'essaie donc pas : pas d'écriture refusée, pas de
+ * bruit dans la console, et un lot ne se voit pas refuser à cause de l'entrée d'audit.
+ */
+export function journalisationPermise(acteur: ActeurJournal): boolean {
+  return acteur.role !== 'beneficiaire' || (typeof acteur.dossierId === 'string' && acteur.dossierId !== '');
 }
 
 let acteurCourant: ActeurJournal | null = null;
@@ -45,6 +56,7 @@ export function journaliser(entree: EntreeAuditSaisie, lot?: WriteBatch): string
     console.warn('[audit] Aucun acteur connecté : entrée non journalisée.', entree.action, entree.cible);
     return null;
   }
+  if (!journalisationPermise(acteur)) return null;
   const ref = doc(refs.audit()).withConverter(null);
   const donnees = {
     date: serverTimestamp(),

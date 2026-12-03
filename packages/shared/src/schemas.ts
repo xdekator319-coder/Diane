@@ -232,6 +232,13 @@ export const configOrganismeSchema = configOrganismeSaisieSchema.extend({
   modifiePar: uidSchema.optional(),
 });
 
+/** Acceptation d'un fournisseur d'IA externe : quel fournisseur, quand, par qui (N-14). */
+export const acceptationExterneAriSchema = z.object({
+  fournisseur: z.enum(FOURNISSEURS_ARI),
+  le: horodatageSchema,
+  par: uidSchema,
+});
+
 export const configAriSaisieSchema = z.object({
   actif: z.boolean(),
   fournisseur: z.enum(FOURNISSEURS_ARI),
@@ -246,9 +253,12 @@ export const configAriSaisieSchema = z.object({
   quotaJournalierParUtilisateur: z.number().int().min(0).max(10000),
   /**
    * Acceptation explicite, par le super administrateur, de l'envoi de contenus à un fournisseur d'IA
-   * externe (Gemini, Anthropic : hors infrastructure de l'organisme). Faux ou absent : repli sur Workers AI.
+   * externe (Gemini, Anthropic : hors infrastructure de l'organisme), liée à CE fournisseur (N-14). Posée
+   * uniquement par l'API (`PUT /api/admin/config/ari` avec `accepterFournisseurExterne: true`) ; caduque dès
+   * que le fournisseur change. Absente, ou d'un autre fournisseur : repli sur Workers AI. L'ancien booléen
+   * `fournisseurExterneAccepte` n'est plus reconnu (traité comme une absence d'acceptation).
    */
-  fournisseurExterneAccepte: z.boolean().optional(),
+  acceptationExterne: acceptationExterneAriSchema.optional(),
 });
 export const configAriSchema = configAriSaisieSchema.extend({
   modifieLe: horodatageSchema.optional(),
@@ -299,6 +309,11 @@ export const consentementResumeSchema = z.object({
   partageEquipe: z.boolean(),
   partagePartenaires: z.boolean(),
   expireLe: dateCivileSchema.optional(),
+  /**
+   * Identifiant de la pièce `dossiers/{id}/consentements/{pieceId}` qui fonde le statut `valide` (N-09).
+   * Les règles exigent qu'un passage à `valide` écrit par un client référence une pièce existante.
+   */
+  pieceId: z.string().min(1).max(128).regex(ID_SUR, 'Identifiant invalide.').optional(),
 });
 
 export const clotureSaisieSchema = z.object({

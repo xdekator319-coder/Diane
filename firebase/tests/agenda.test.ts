@@ -8,6 +8,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  orderBy,
   query,
   setDoc,
   Timestamp,
@@ -23,10 +24,12 @@ import {
   auditCreation,
   auditMaj,
   bd,
+  CONFIG_PORTAIL,
   dans,
   environnementDeTest,
   ko,
   ok,
+  sansRegles,
   SOUS_EMULATEUR,
   type CleActeur,
 } from './outils';
@@ -207,6 +210,37 @@ describe.skipIf(!SOUS_EMULATEUR)('agenda et annuaire', () => {
       );
     });
 
+    // S-16 : `lieu` fermé (lieuRendezVousSchema) à la création comme en mise à jour.
+    it('lieu : clés fermées, type connu, longueurs bornées', async () => {
+      const db = bd(t.env, 'intervenant');
+      const avec = (lieu: unknown) => rdv('intervenant', { lieu });
+      await ok(
+        setDoc(
+          doc(db, 'rendezVous/l1'),
+          avec({ type: 'exterieur', adresse: 'a'.repeat(2000), details: 'd'.repeat(2000) }),
+        ),
+      );
+      await ok(setDoc(doc(db, 'rendezVous/l2'), avec({ type: 'salle', salleId: 's1', salleNom: 'Salle A' })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'lune' })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({})));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec('Salle A')));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'salle', notesPrivees: 'x' })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'exterieur', adresse: 'a'.repeat(2001) })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'visio', details: 'd'.repeat(2001) })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'salle', salleNom: 'n'.repeat(201) })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'salle', salleId: 'a/b' })));
+      await ko(setDoc(doc(db, 'rendezVous/x'), avec({ type: 'salle', salleId: '' })));
+      await ko(
+        updateDoc(doc(db, 'rendezVous/rv1'), {
+          'lieu.adresse': 'a'.repeat(2001),
+          ...auditMaj('interv-equipe'),
+        }),
+      );
+      await ok(
+        updateDoc(doc(db, 'rendezVous/rv1'), { 'lieu.adresse': '1 rue X', ...auditMaj('interv-equipe') }),
+      );
+    });
+
     it('rendez-vous réservé en ligne : pointage permis, champs de réservation immuables', async () => {
       await t.env.withSecurityRulesDisabled(async (ctx) => {
         await setDoc(doc(ctx.firestore(), 'rendezVous/enLigne'), {
@@ -264,6 +298,64 @@ describe.skipIf(!SOUS_EMULATEUR)('agenda et annuaire', () => {
       await ok(
         getDocs(query(collection(bd(t.env, 'beneficiaire'), 'creneaux'), where('statut', '==', 'libre'))),
       );
+    });
+
+    // N-12 : créneaux libres réservés au bénéficiaire titulaire d'un dossier `actif` ou `pre_dossier`
+    // (module priseRdv actif).
+    it('bénéficiaire sans dossier ou dossier ni actif ni pré-dossier : aucun créneau', async () => {
+      const libres = (a: CleActeur) =>
+        getDocs(
+          query(
+            collection(bd(t.env, a), 'creneaux'),
+            where('statut', '==', 'libre'),
+            where('debut', '>=', dans(1)),
+            orderBy('debut', 'asc'),
+          ),
+        );
+      // Requête du portail (useCreneauxLibres) : évaluable pour le titulaire d'un dossier actif ou d'un
+      // pré-dossier (premier rendez-vous dès la pré-demande).
+      await ok(libres('beneficiaire'));
+      await ok(getDoc(doc(bd(t.env, 'beneficiairePre'), 'creneaux/libre1')));
+      await ok(libres('beneficiairePre'));
+      await ko(getDoc(doc(bd(t.env, 'beneficiairePre'), 'creneaux/reserve1')));
+      await ko(getDoc(doc(bd(t.env, 'beneficiaireSansDossier'), 'creneaux/libre1')));
+      await ko(libres('beneficiaireSansDossier'));
+      // Pré-dossier refusé (ou validé puis clos) : refusé.
+      for (const statut of ['refuse', 'clos']) {
+        await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/P1'), { statut }));
+        await ko(getDoc(doc(bd(t.env, 'beneficiairePre'), 'creneaux/libre1')));
+        await ko(libres('beneficiairePre'));
+      }
+      for (const statut of ['en_attente', 'clos', 'archive', 'refuse']) {
+        await sansRegles(t.env, (s) => updateDoc(doc(s, 'dossiers/D1'), { statut }));
+        await ko(getDoc(doc(bd(t.env, 'beneficiaire'), 'creneaux/libre1')));
+        await ko(libres('beneficiaire'));
+      }
+      // Compte détaché du dossier (dossierId resté sur le profil) : refusé.
+      await sansRegles(t.env, (s) =>
+        updateDoc(doc(s, 'dossiers/D1'), { statut: 'actif', beneficiaireUid: null }),
+      );
+      await ko(getDoc(doc(bd(t.env, 'beneficiaire'), 'creneaux/libre1')));
+      // Module désactivé : refusé même pour un dossier actif.
+      await amorcer(t.env, {
+        portail: { modules: { ...CONFIG_PORTAIL.modules, priseRdv: { actif: false } } },
+      });
+      await ko(getDoc(doc(bd(t.env, 'beneficiaire'), 'creneaux/libre1')));
+    });
+
+    it('lieu du créneau : même schéma fermé que le rendez-vous (S-16)', async () => {
+      const db = bd(t.env, 'accueil');
+      await ok(
+        setDoc(doc(db, 'creneaux/l1'), creneau('accueil', { lieu: { type: 'telephone', details: 'x' } })),
+      );
+      await ko(setDoc(doc(db, 'creneaux/x'), creneau('accueil', { lieu: { type: 'salle', etage: 3 } })));
+      await ko(
+        setDoc(
+          doc(db, 'creneaux/x'),
+          creneau('accueil', { lieu: { type: 'salle', adresse: 'a'.repeat(2001) } }),
+        ),
+      );
+      await ko(setDoc(doc(db, 'creneaux/x'), creneau('accueil', { lieu: { type: 'autre' } })));
     });
 
     it('écriture : personnel sauf bénévole ; la réservation passe par l’API', async () => {

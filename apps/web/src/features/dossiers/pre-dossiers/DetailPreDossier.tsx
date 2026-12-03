@@ -14,7 +14,7 @@ import { estEnLigne, useEtatReseau } from '@/lib/hors-ligne';
 
 import { fusionnerPreDossier, refuserPreDossier, validerPreDossier } from './actions';
 import { DialogueRefus, DialogueValidation } from './DialoguesPreDossier';
-import { contextePreDossier, estCibleFusionValide } from './regles';
+import { contextePreDossier, estCibleFusionValide, type MotifRefus, type ResultatFusion } from './regles';
 import {
   SectionBesoins,
   SectionCoordonnees,
@@ -37,7 +37,8 @@ export function DetailPreDossier({
 }: {
   dossier: AvecId<Dossier>;
   onRetour: () => void;
-  onTermine: () => void;
+  /** `resultat` : bilan d'une fusion, à afficher une fois la demande sortie de la file. */
+  onTermine: (resultat?: ResultatFusion) => void;
 }) {
   const acteur = useActeur();
   const { peut } = useAuth();
@@ -46,6 +47,7 @@ export function DetailPreDossier({
   const [dialogue, setDialogue] = useState<'validation' | 'refus' | null>(null);
   const [recherche, setRecherche] = useState(false);
   const [fusion, setFusion] = useState<{ numero: string; pieces: number } | null>(null);
+  const [refusEnCours, setRefusEnCours] = useState(false);
 
   const ctx = contextePreDossier(dossier);
   const peutValider = peut('dossier.piloter', ctx);
@@ -62,42 +64,50 @@ export function DetailPreDossier({
     const ok = await confirmer({
       titre: `Fusionner avec le dossier ${cible.numero} ?`,
       description:
-        'Les pièces, le foyer et les besoins exprimés sont rattachés au dossier existant ; la pré-demande est close. Cette opération est irréversible.',
+        'Les pièces, le foyer et les besoins exprimés sont rattachés au dossier existant ; la pré-demande est close. Le compte du portail de la demande n’est rattaché que si son adresse vérifiée est celle de la fiche du dossier (il reçoit alors un lien pour définir un nouveau mot de passe) ; sinon, ses messages ne sont pas repris, ses pièces sont masquées au portail et ses rendez-vous réservés en ligne sont annulés. Cette opération est irréversible.',
       libelleConfirmer: 'Fusionner',
       destructif: true,
     });
     if (!ok) return;
-    // S-01 : sans vérification en personne, le compte du portail n'est rattaché que si son adresse vérifiée
-    // est celle du dossier cible (contrôle fait par l'API).
-    const identiteVerifieeEnPersonne = await confirmer({
-      titre: 'Identité vérifiée en personne ?',
-      description:
-        'Confirmez seulement si vous avez vérifié l’identité de la personne en personne (pièce d’identité). Sinon, son compte du portail ne sera rattaché que si son adresse courriel vérifiée est celle du dossier.',
-      libelleConfirmer: 'Oui, vérifiée en personne',
-      libelleAnnuler: 'Non',
-    });
     setFusion({ numero: cible.numero, pieces: 0 });
     try {
-      const { pieces, compteRattache } = await fusionnerPreDossier(
-        dossier.id,
-        cible.id,
-        (n) => setFusion({ numero: cible.numero, pieces: n }),
-        identiteVerifieeEnPersonne,
+      const resultat = await fusionnerPreDossier(dossier.id, cible, (n) =>
+        setFusion({ numero: cible.numero, pieces: n }),
       );
-      const details = [
-        pieces > 0 ? `${pieces} pièce${pieces > 1 ? 's' : ''} déplacée${pieces > 1 ? 's' : ''}.` : '',
-        compteRattache ? '' : 'Le compte du portail n’a pas été rattaché au dossier (identité non vérifiée).',
-      ].filter(Boolean);
-      toast.success(`Pré-dossier fusionné avec le dossier ${cible.numero}.`, {
-        description: details.length > 0 ? details.join(' ') : undefined,
-      });
-      onTermine();
+      onTermine(resultat);
     } catch (e) {
       toast.error('La fusion a échoué.', {
         description: e instanceof ErreurApi ? e.message : 'Erreur inattendue. Réessayez.',
       });
     } finally {
       setFusion(null);
+    }
+  };
+
+  const refuser = async (motif: MotifRefus, precision: string) => {
+    setRefusEnCours(true);
+    try {
+      const { rendezVousAnnules, rendezVousNonVerifies } = await refuserPreDossier(
+        dossier,
+        motif,
+        precision,
+        acteur.uid,
+      );
+      const details = [
+        rendezVousAnnules > 0
+          ? `${rendezVousAnnules} rendez-vous à venir annulé(s), créneau(x) libéré(s).`
+          : '',
+        rendezVousNonVerifies
+          ? 'Les rendez-vous de la demande n’ont pas pu être vérifiés avec votre profil : signalez-le à l’accueil pour qu’ils soient annulés.'
+          : '',
+        estEnLigne() ? '' : 'En attente de synchronisation.',
+      ].filter(Boolean);
+      toast.success(`Pré-dossier ${dossier.numero} refusé.`, {
+        description: details.length > 0 ? details.join(' ') : undefined,
+      });
+      onTermine();
+    } finally {
+      setRefusEnCours(false);
     }
   };
 
@@ -154,7 +164,7 @@ export function DetailPreDossier({
               variant="destructive"
               className={CLASSE_BOUTON}
               onClick={() => setDialogue('refus')}
-              disabled={!!fusion}
+              disabled={!!fusion || refusEnCours}
             >
               <XIcon aria-hidden data-icon="inline-start" />
               Refuser
@@ -198,9 +208,11 @@ export function DetailPreDossier({
       <DialogueValidation
         ouvert={dialogue === 'validation'}
         numero={dossier.numero}
+        compteLie={typeof dossier.beneficiaireUid === 'string'}
+        courrielFiche={dossier.coordonnees.courriel ?? null}
         onOuvertChange={(o) => setDialogue(o ? 'validation' : null)}
-        onValider={(referentId) => {
-          validerPreDossier(dossier, referentId, acteur.uid);
+        onValider={(referentId, courrielFiche) => {
+          void validerPreDossier(dossier, referentId, acteur.uid, { courrielFiche });
           toast.success(`Dossier ${dossier.numero} validé.`, {
             description: estEnLigne() ? undefined : 'En attente de synchronisation.',
           });
@@ -211,13 +223,7 @@ export function DetailPreDossier({
         ouvert={dialogue === 'refus'}
         numero={dossier.numero}
         onOuvertChange={(o) => setDialogue(o ? 'refus' : null)}
-        onRefuser={(motif, precision) => {
-          refuserPreDossier(dossier, motif, precision, acteur.uid);
-          toast.success(`Pré-dossier ${dossier.numero} refusé.`, {
-            description: estEnLigne() ? undefined : 'En attente de synchronisation.',
-          });
-          onTermine();
-        }}
+        onRefuser={(motif, precision) => void refuser(motif, precision)}
       />
       <RechercheDossier
         ouvert={recherche}

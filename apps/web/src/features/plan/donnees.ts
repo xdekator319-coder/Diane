@@ -271,7 +271,8 @@ export function enregistrerRevision(params: {
       commentaire: commentaire.trim().slice(0, 2000),
       instantane,
       par: uid,
-      parNom: nom.slice(0, 200),
+      // S-17 : `nomCompletProfil` (déjà tronqué comme les règles) ; aucune retouche ici.
+      parNom: nom,
     },
     { lot },
   );

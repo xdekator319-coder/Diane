@@ -71,9 +71,10 @@ describe('lectureNotes (requêtes conformes au contrat)', () => {
     expect(l).toEqual({ libre: false, equipe: true, confidentielles: true });
   });
 
-  it('intervenant hors équipe : seulement les notes confidentielles dont il est membre du cercle', () => {
+  it('intervenant hors équipe : aucune requête, même pour ses propres notes confidentielles (S-08)', () => {
     const l = lectureNotes(peutPour({ uid: 'x', role: 'intervenant', actif: true }), dossier, 'x');
-    expect(l).toEqual({ libre: false, equipe: false, confidentielles: true });
+    expect(l).toEqual({ libre: false, equipe: false, confidentielles: false });
+    expect(lectureAutorisee(l)).toBe(false);
   });
 
   it('admin notes 1 ou 2 : équipe + cercle ; notes 0 : rien', () => {

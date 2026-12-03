@@ -29,8 +29,10 @@ Exemples en SDK modulaire (`firebase/firestore`). `uid` = `auth.currentUser.uid`
 | `…/documents` | `fichier` (et donc `fichier.sha256`), `sha256`, `alertesEnvoyees`, `alertesPour`, `fusionDepuis`, `origine` après création |
 | `…/foyer` | `fusionDepuis` (fusion de dossiers = API) |
 | `…/notes` | `auteurId`, `auteurNom` (= « prénom nom » du profil `utilisateurs/{uid}`, tronqué à 200), `creeLe` après création |
-| `…/clotures` | toute modification ou suppression (création seule, au moment d'une réouverture) |
-| `…/consentements` | tout sauf l'ajout unique de `revocation` |
+| `dossiers` (résumé) | `consentement.statut: 'valide'` sans `pieceId` désignant une pièce existante, non révoquée et conforme (N-09) |
+| `…/clotures` | toute modification ou suppression (création seule, au moment d'une réouverture) ; identifiant choisi (seul l'identifiant automatique du SDK est accepté) |
+| `…/consentements` | tout sauf l'ajout unique de `revocation` (refusé si le résumé du dossier reste `valide` sur cette pièce après le lot) |
+| `…/planRevisions` | `parNom` ≠ « prénom nom » du profil (S-17) |
 | `…/messages` | tout sauf `luPar` (ajout de soi-même) |
 | `…/evaluations` | tout, une fois `valide` posé |
 | `rendezVous` | `rappels` (≠ `{ envoyes: [] }` à la création, dont `rappels.pourDebut`), `creneauId` |
@@ -81,21 +83,46 @@ Structures validées (S-16) : `identite` (9 clés connues, `nom`/`prenom` 1–20
 | `domaines`, `dernierContactLe` | superadmin, admin `dossiers≥1`, intervenant de l'équipe (**pas l'accueil**) |
 | `urgenceGlobale`, `urgences` | superadmin, admin `dossiers≥2`, intervenant de l'équipe |
 | `statut`, `cloture`, `archiveLe`, `referentId`, `equipeIds`, `ouvertLe`, `conservationJusquau` | superadmin, admin `dossiers≥2` ou `assignations≥2`, intervenant de l'équipe |
-| accueil (pilotage limité) | `statut` uniquement `pre_dossier → actif|refuse` ; `ouvertLe = serverTimestamp()` sur un pré-dossier ; `referentId` + `equipeIds` où l'équipe ne **gagne** que le nouveau référent et ne **perd** que l'ancien |
+| accueil (pilotage limité) | `statut` uniquement `pre_dossier → actif|refuse` ; `ouvertLe = serverTimestamp()` sur un pré-dossier ; `referentId` + `equipeIds` où l'équipe ne **gagne** que le nouveau référent et ne **perd** que l'ancien (sur tout dossier ouvert : la matrice `dossier.piloter`, contexte `referent`, ne le limite pas aux pré-dossiers) |
 
-**Équipe et référent (Q-08)** : jamais de tableau `equipeIds` complet (il écraserait une modification concurrente ou hors ligne) ;
-`arrayUnion` / `arrayRemove` uniquement, **au plus un ajout par écriture**, d'un membre habilité. Ajout et retrait dans la même écriture :
-seulement le remplacement du référent (gagne le nouveau, perd l'ancien) — deux `update` du même document dans un lot (`arrayUnion` puis
-`arrayRemove`) sont évalués sur l'état final. Le web découpe un changement en étapes (`etapesEquipe`, fiche/logique.ts).
+**Équipe et référent (Q-08, S-02)** : jamais de tableau `equipeIds` complet (il écraserait une modification concurrente ou hors ligne) ;
+`arrayUnion` / `arrayRemove` uniquement, **au plus un ajout et au plus un retrait par écriture**, l'ajout étant un membre habilité. Ajout et
+retrait dans la même écriture : seulement le remplacement du référent (gagne le nouveau, perd l'ancien) — deux `update` du même document
+dans un lot (`arrayUnion` puis `arrayRemove`) sont évalués sur l'état final. Le web découpe un changement en étapes (`etapesEquipe`,
+fiche/logique.ts) : **une étape par membre retiré** (`arrayRemove(a, b)` dans une même écriture est refusé).
+
+**Validation d'un pré-dossier lié à un compte (N-02)** : `pre_dossier → actif|en_attente` alors que `beneficiaireUid` est renseigné exige
+`coordonnees.courriel` (après l'écriture) == `utilisateurs/{beneficiaireUid}.courriel`. L'intervenant qui valide la fiche valide donc
+l'adresse du compte : corriger `coordonnees.courriel` dans la même écriture si la fiche diffère, ou retirer d'abord l'accès au portail
+par l'API (compte détaché, `beneficiaireUid: null`). Compte introuvable : refus. `pre_dossier → refuse` : aucun contrôle.
 
 **Dossier fermé (Q-20)** : `clos`, `archive`, `refuse` sont en lecture seule ; seules écritures permises : réouverture (`statut: 'actif'`,
 `cloture: deleteField()`, pilotes), archivage d'un dossier clos (`archiveLe`), `conservationJusquau` (pilotes). Notes et messages refusés.
 
 **Réouverture (Q-04)** : la clôture effacée est copiée, dans le **même lot**, dans `dossiers/{id}/clotures/{auto}` =
 `{ date, motif, bilan, par }` identiques à `cloture` + `rouvertLe: serverTimestamp()`, `rouvertPar: uid`. Lecture : personnel « sensible ».
+L'identifiant doit être l'identifiant automatique du SDK (`doc(collection(…))`, 20 caractères alphanumériques, N-16). Les règles
+n'imposent pas encore la présence de cette copie dans le lot de réouverture (il faudrait un identifiant déterministe, voir README).
 
-Résumé `consentement` = exactement `{ statut: 'absent'|'valide'|'retire'|'expire', partageEquipe: bool, partagePartenaires: bool, expireLe?: 'AAAA-MM-JJ' }`
-(vérifié à la création et à chaque mise à jour).
+Résumé `consentement` = exactement `{ statut: 'absent'|'valide'|'retire'|'expire', partageEquipe: bool, partagePartenaires: bool, expireLe?: 'AAAA-MM-JJ', pieceId?: string }`
+(forme vérifiée à la création et à chaque mise à jour qui l'écrit). `pieceId` (≤ 128, sans `/`) = identifiant de la pièce
+`dossiers/{id}/consentements/{pieceId}` qui fonde le résumé (le « consentement courant »).
+
+**Résumé « valide » (N-09)** : toute écriture client qui **modifie** `consentement` avec `statut: 'valide'` doit porter `pieceId`, et la pièce
+doit, **après le lot** : exister, ne pas porter `revocation`, avoir les mêmes `partageEquipe` / `partagePartenaires` que le résumé, et
+`valideJusquau` == `expireLe` (tous deux absents, ou égaux). La pièce peut être créée dans le même lot que le résumé. Un résumé non modifié
+(données antérieures sans `pieceId`) n'est pas revalidé ; `absent`, `retire`, `expire` restent posables sans pièce. Révoquer la pièce citée
+par un résumé `valide` exige de réécrire le résumé dans le même lot (sur une autre pièce valide, ou `retire`), sinon la révocation est refusée.
+
+```ts
+// Recueil (DialogueConsentement → enregistrerConsentement) : pièce et résumé dans le même lot.
+const k = doc(collection(db, 'dossiers', id, 'consentements'));
+lot.set(k, { /* pièce */ });
+lot.update(doc(db, 'dossiers', id), {
+  consentement: { statut: 'valide', partageEquipe, partagePartenaires, ...(valideJusquau ? { expireLe: valideJusquau } : {}), pieceId: k.id },
+  modifieLe: serverTimestamp(), modifiePar: uid,
+});
+```
 `cloture` = `{ motif, bilan, par: uid, date: serverTimestamp() }` ; `archiveLe = serverTimestamp()` ; `statut` ne repasse jamais à `pre_dossier`.
 
 ```ts
@@ -131,9 +158,10 @@ query(notes, orderBy('date', 'desc'));
 ```
 
 Refusé : requête sans filtre (sauf superadmin / notes == 3), filtre `cercle` sur un autre uid, accueil, bénévole, bénéficiaire, admin `notes == 0`.
-Cercle (S-08) : un intervenant du cercle ne lit la note que s'il est dans l'équipe **actuelle** du dossier (ou en est l'auteur) ; admin du
-cercle : `notes ≥ 1` ; hors cercle : superadmin, admin `notes == 3`. La requête 2) reste valide : les notes devenues illisibles en sont exclues
-par l'appelant via `peut('note.lire')` (packages/shared, même logique).
+Cercle (S-08) : un intervenant du cercle ne lit la note que s'il est dans l'équipe **actuelle** du dossier — l'auteur retiré de l'équipe
+perd aussi l'accès à ses propres notes confidentielles ; admin du cercle : `notes ≥ 1` ; hors cercle : superadmin, admin `notes == 3`.
+La requête 2) reste évaluable (la condition ne dépend que du dossier) : permise à l'intervenant de l'équipe, refusée en bloc
+(`permission-denied`) à l'intervenant hors équipe. Ne la lancer que si `peut('note.lire')` l'autorise **sans** exception d'auteur.
 Création : intervenant équipe, admin `notes≥2`, superadmin ; `auteurId: uid`, `auteurNom` = « prénom nom » du profil (S-17) ; note
 confidentielle ⇒ `cercle` contient `uid` ; dossier ouvert uniquement (Q-20).
 Modification : l'auteur, toujours habilité, **dans les 24 h** suivant `creeLe` (horloge serveur) ; `auteurId`, `auteurNom`, `creeLe` immuables. Jamais de suppression.
@@ -170,7 +198,8 @@ query(collection(db, 'dossiers', id, 'objectifs'), where('partageBeneficiaire', 
 query(collection(db, 'dossiers', id, 'etapes'), where('partageBeneficiaire', '==', true), orderBy('ordre'));
 ```
 
-`planRevisions` : jamais lisible par le bénéficiaire ; création seule (`date: serverTimestamp()`, `par: uid`).
+`planRevisions` : jamais lisible par le bénéficiaire ; création seule (`date: serverTimestamp()`, `par: uid`, `parNom` = « prénom nom » du
+profil `utilisateurs/{uid}`, tronqué à 200, **sans** `trim()` — même contrainte que `notes.auteurNom` et `messages.auteurNom`, S-17).
 Écriture du plan : superadmin, admin `plans≥2`, intervenant équipe.
 
 ### `messages`
@@ -205,6 +234,9 @@ query(collection(db, 'rendezVous'), where('dossierId', '==', id), orderBy('debut
 query(collection(db, 'rendezVous'), where('beneficiaireUid', '==', uid), where('visiblePortail', '==', true), orderBy('debut'));
 ```
 
+`lieu` (rendez-vous et créneaux, S-16) = `{ type: 'salle'|'domicile'|'exterieur'|'telephone'|'visio', salleId? (1–200, sans `/`),
+salleNom? (≤ 200), adresse? (≤ 2 000), details? (≤ 2 000) }`, aucune autre clé (lieuRendezVousSchema), vérifié à chaque écriture.
+
 Écriture : superadmin, admin (`dossiers≥1` ou `assignations≥1`), intervenant, accueil. `rappels: { envoyes: [] }` à la création, puis jamais modifié ;
 `creneauId` interdit (API). Si `beneficiaireUid` ≠ `null`, `dossierId` doit désigner le dossier dont il est titulaire. Le dossier lié doit être
 lisible par l'auteur et ouvert (S-25, Q-20) : refus uniforme sinon, sans révéler son existence. Bénéficiaire : via l'API.
@@ -212,9 +244,15 @@ lisible par l'auteur et ouvert (S-25, Q-20) : refus uniforme sinon, sans révél
 ### `creneaux`
 
 ```ts
-// Bénéficiaire (module priseRdv actif) : filtre OBLIGATOIRE
-query(collection(db, 'creneaux'), where('statut', '==', 'libre'), orderBy('debut'));
+// Bénéficiaire (module priseRdv actif, dossier lié ACTIF ou PRE_DOSSIER) : filtre OBLIGATOIRE
+query(collection(db, 'creneaux'), where('statut', '==', 'libre'), where('debut', '>=', depuis), orderBy('debut'));
 ```
+
+Bénéficiaire (N-12) : lecture seulement si son profil porte `dossierId`, que ce dossier est `actif` ou `pre_dossier` (premier rendez-vous
+dès la pré-demande) et qu'il en est le titulaire (`beneficiaireUid == uid`). La condition ne dépend pas du document : la requête reste
+évaluable, mais elle est refusée **en bloc** pour un compte sans dossier, un dossier `en_attente`, clos, archivé ou refusé. La réservation
+elle-même (API) exige en plus un courriel vérifié depuis un pré-dossier. Ne pas lancer la requête dans ces cas
+(statut lu sur `dossiers/{utilisateur.dossierId}`) ; tolérer `permission-denied` si le statut change pendant l'abonnement.
 
 Personnel sauf bénévole : lecture libre ; écriture avec `statut` ∈ {`libre`,`annule`} ; un créneau `reserve` n'est modifiable/supprimable que par l'API,
 **sauf** sa libération (Q-21) par un rédacteur de l'agenda : `{ statut: 'libre', rendezVousId: deleteField(), modifieLe, modifiePar }`, permise
@@ -278,7 +316,9 @@ query(collection(db, 'audit'), where('cible.dossierId', '==', id), orderBy('date
 
 Actions permises (S-05) : personnel — actions métier ; jamais `connexion`, `permission`, `configuration`, `ari`, `effacement` (API) ; le bénévole
 ne journalise ni consultation ni export. Bénéficiaire — `creation` (document, message de son dossier), `modification` (son utilisateur, consentement),
-`export` avec `cible: { type: 'droits', dossierId: son dossier }` (S-29, « Télécharger mes données »). Restent possibles dans ce périmètre :
+`export` avec `cible: { type: 'droits', dossierId: son dossier }` (S-29, « Télécharger mes données »). **Bénéficiaire sans dossier lié**
+(`utilisateurs/{uid}.dossierId` absent, compte auto-inscrit) : aucune entrée, pas même sur la cible `utilisateur` (N-07) — ne pas
+tenter l'écriture (ou ignorer `permission-denied`). Restent possibles dans ce périmètre :
 omettre une entrée, ou en créer une fausse ; les actions sensibles doivent être journalisées par l'API.
 
 ### `utilisateurs`, `equipe`, `config`, `statistiques`
@@ -286,5 +326,6 @@ omettre une entrée, ou en créer une fausse ; les actions sensibles doivent êt
 - `utilisateurs` : `getDoc(doc(db, 'utilisateurs', uid))` (soi-même, même avant 2FA) ; liste : superadmin. Si `jetonsValidesApres` est posé
   (révocation par l'API, S-10), tout jeton dont `auth_time` est antérieur est refusé partout : le client doit se reconnecter.
 - `equipe` : personnel (liste libre) ; bénéficiaire : `getDoc(doc(db, 'equipe', dossier.referentId))` uniquement.
-- `config/portail`, `config/organisme` : publics (`getDoc`) ; `config/securite`, `config/ari` : connecté. Pas de liste.
+- `config/portail`, `config/organisme`, `config/securite`, `config/ari` : tout compte **connecté** (`getDoc`). Pas de liste. Aucune lecture
+  anonyme (N-07) : une page non connectée lit `GET /api/public/config` (API, mise en cache).
 - `statistiques` : `getDoc` de `global` (superadmin, admin ≥ 2), `pole_{domaine}` (admin ≥ 1 du pôle, ≥ 2), `intervenant_{uid}` (soi, superadmin, admin ≥ 2) ; liste : superadmin, admin ≥ 2.

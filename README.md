@@ -18,6 +18,7 @@ hors du Canada (détail dans [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md)).
 | [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md) | Sous-traitants et lieux de traitement, registre, conservation, droits, gabarit d'EFVP (Loi 25 / LPRPDE) |
 | [`docs/audits/AUDIT-QUALITE.md`](docs/audits/AUDIT-QUALITE.md), [`docs/audits/AUDIT-SECURITE.md`](docs/audits/AUDIT-SECURITE.md) | Audits indépendants (décembre 2026) |
 | [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md), [`docs/audits/RECETTE.md`](docs/audits/RECETTE.md) | État de chaque constat après correctifs ; essais dans le navigateur |
+| [`docs/audits/CONTRE-AUDIT-SECURITE.md`](docs/audits/CONTRE-AUDIT-SECURITE.md) | Relecture indépendante des correctifs de sécurité (N-01 à N-16) |
 | [`firebase/README.md`](firebase/README.md) | Règles de sécurité Firestore et leurs tests |
 | [`SECURITY.md`](SECURITY.md) | Signaler une vulnérabilité (en privé) |
 
@@ -41,14 +42,16 @@ hors du Canada (détail dans [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md)).
 
 ## État du projet
 
-- **Vérifié** : lint, types et formatage sans erreur ; plus de 880 tests unitaires (partagé, API, web) et près de
-  350 tests des règles Firestore sur émulateur, en CI ; application déployée ; parcours principaux essayés dans un
+- **Vérifié** : lint, types et formatage sans erreur ; plus de 1000 tests unitaires (partagé, API, web) et environ
+  360 tests des règles Firestore sur émulateur, en CI ; application déployée ; parcours principaux essayés dans un
   navigateur sur émulateurs ([`docs/audits/RECETTE.md`](docs/audits/RECETTE.md)) ; deux audits indépendants (qualité,
-  sécurité) ; aller-retour sauvegarde → restauration vérifié sur émulateur.
+  sécurité) et un contre-audit de sécurité des correctifs ; aller-retour sauvegarde → restauration vérifié sur émulateur.
 - **Pas encore prêt pour des données réelles** sans travail préalable : les audits concluaient « prêt pour une
   démonstration, pas encore pour l'exploitation ». La plupart des constats sont corrigés, certains en partie ; le
-  détail est tenu dans [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md). Aucun audit n'a été rejoué sur la version
-  corrigée.
+  détail est tenu dans [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md). Le contre-audit de sécurité
+  ([`docs/audits/CONTRE-AUDIT-SECURITE.md`](docs/audits/CONTRE-AUDIT-SECURITE.md)) a relu la première vague de
+  correctifs ; les correctifs qu'il a entraînés n'ont pas été relus à leur tour. Garder l'auto-inscription au
+  portail désactivée d'ici là.
 - **Non vérifié** : connexion réelle et second facteur en production, envoi réel des courriels, service worker et
   mode hors ligne dans un navigateur ordinaire, tenue des tâches planifiées dans la limite de CPU du palier gratuit
   (Q-12), consommation des quotas avec un volume de production (Q-01), accessibilité au lecteur d'écran, parcours

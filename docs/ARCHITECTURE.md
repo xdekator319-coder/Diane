@@ -264,6 +264,7 @@ PUT    /api/admin/config/portail                    superadmin (tout) ; admin ba
 PUT    /api/admin/config/securite | organisme | ari superadmin
 DELETE /api/admin/dossiers/:id                      superadmin — effacement définitif (Firestore récursif + R2), journalisé
 GET    /api/admin/dossiers/:id/export               superadmin ou équipe — export complet JSON (droit d'accès)
+GET    /api/public/config                           public, cache 60 s ; nom et coordonnées de l'organisme, modules actifs du portail (config/* n'est plus lisible sans connexion)
 POST   /api/portail/inscription                     public, si module autoInscription actif ; limitation de débit ; crée le compte bénéficiaire
 POST   /api/portail/pre-demande                     bénéficiaire sans dossier — crée le pré-dossier (statut pre_dossier), détection de doublons, quota
 POST   /api/portail/acces                           personnel rédacteur de la fiche — crée/lie le compte bénéficiaire d'un dossier existant

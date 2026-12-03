@@ -55,6 +55,7 @@ describe('statut du dossier', () => {
 
 describe('consentement', () => {
   const base: EntreeConsentement = {
+    id: 'k1',
     dateMs: 1000,
     creeMs: 1000,
     revoque: false,
@@ -99,15 +100,23 @@ describe('consentement', () => {
       partagePartenaires: false,
     });
     const valide = resumeConsentement([base], '2026-12-03');
-    expect(valide).toEqual({ statut: 'valide', partageEquipe: true, partagePartenaires: false });
+    expect(valide).toEqual({
+      statut: 'valide',
+      partageEquipe: true,
+      partagePartenaires: false,
+      pieceId: 'k1',
+    });
     expect(Object.keys(valide)).not.toContain('expireLe');
     expect(resumeConsentement([{ ...base, valideJusquau: '2027-12-02' }], '2026-12-03')).toEqual({
       statut: 'valide',
       partageEquipe: true,
       partagePartenaires: false,
       expireLe: '2027-12-02',
+      pieceId: 'k1',
     });
-    expect(resumeConsentement([base, { ...base, dateMs: 2000, revoque: true }], '2026-12-03')).toEqual({
+    expect(
+      resumeConsentement([base, { ...base, id: 'k2', dateMs: 2000, revoque: true }], '2026-12-03'),
+    ).toEqual({
       statut: 'retire',
       partageEquipe: false,
       partagePartenaires: false,
@@ -119,12 +128,32 @@ describe('consentement', () => {
 
   it('un nouveau consentement remplace un retrait antérieur', () => {
     const retire = { ...base, revoque: true };
-    const nouveau = { ...base, dateMs: 5000, creeMs: 5000, partagePartenaires: true };
+    const nouveau = { ...base, id: 'k2', dateMs: 5000, creeMs: 5000, partagePartenaires: true };
     expect(resumeConsentement([retire, nouveau], '2026-12-03')).toEqual({
       statut: 'valide',
       partageEquipe: true,
       partagePartenaires: true,
+      pieceId: 'k2',
     });
+  });
+
+  it('N-09 : le résumé « valide » cite la pièce courante, aux mêmes partages et échéance', () => {
+    const ancien = { ...base, id: 'k-ancien', dateMs: 9000, creeMs: 9000, partageEquipe: false };
+    // Recueil daté d'avant le consentement existant : c'est l'existant qui reste courant (et cité).
+    const recueilAnterieur = { ...base, id: 'k-nouveau', dateMs: 100, creeMs: Number.MAX_SAFE_INTEGER };
+    const r = resumeConsentement([ancien, recueilAnterieur], '2026-12-03');
+    expect(r).toEqual({
+      statut: 'valide',
+      partageEquipe: false,
+      partagePartenaires: false,
+      pieceId: 'k-ancien',
+    });
+    // Expiré : aucun appui exigé, pas de pièce citée.
+    const expire = resumeConsentement([{ ...base, valideJusquau: '2026-01-01' }], '2026-12-03');
+    expect(expire).not.toHaveProperty('pieceId');
+    // Retrait de la pièce citée : le résumé ne la cite plus (sinon la révocation est refusée).
+    const retire = resumeConsentement([{ ...base, revoque: true }], '2026-12-03');
+    expect(retire).toEqual({ statut: 'retire', partageEquipe: false, partagePartenaires: false });
   });
 
   it('jours avant une date civile', () => {
@@ -318,7 +347,7 @@ describe('équipe', () => {
     expect(
       etapesEquipe({ equipeIds: ['a', 'b'], referentId: 'a' }, { equipeIds: ['b', 'c'], referentId: 'c' }),
     ).toEqual([{ referentId: 'c', ajouts: ['c'], retraits: ['a'] }]);
-    // Plusieurs ajouts : un lot chacun ; retraits regroupés à la fin.
+    // Plusieurs ajouts : un lot chacun ; puis un lot par retrait.
     expect(
       etapesEquipe(
         { equipeIds: ['a', 'b'], referentId: 'a' },
@@ -342,6 +371,23 @@ describe('équipe', () => {
     expect(
       etapesEquipe({ equipeIds: ['a'], referentId: 'a' }, { equipeIds: ['a'], referentId: 'a' }),
     ).toEqual([]);
+  });
+
+  it('S-02 : une étape par membre retiré (jamais deux retraits dans la même écriture)', () => {
+    const etapes = etapesEquipe(
+      { equipeIds: ['a', 'b', 'c', 'd'], referentId: 'a' },
+      { equipeIds: ['e'], referentId: 'e' },
+    );
+    expect(etapes).toEqual([
+      { referentId: 'e', ajouts: ['e'], retraits: ['a'] },
+      { ajouts: [], retraits: ['b'] },
+      { ajouts: [], retraits: ['c'] },
+      { ajouts: [], retraits: ['d'] },
+    ]);
+    for (const e of etapes) {
+      expect(e.retraits.length).toBeLessThanOrEqual(1);
+      expect(e.ajouts.length).toBeLessThanOrEqual(1);
+    }
   });
 });
 

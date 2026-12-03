@@ -60,9 +60,14 @@ export function authentifier(o: { tolerer?: readonly Tolerance[] } = {}): Middle
     const acteur = acteurDepuisDoc(jeton.uid, profil, jeton);
     if (!acteur.actif) throw new ErreurHttp('compte_inactif');
     // S-10 : révocation de session sans sous-requête supplémentaire (champ lu avec le profil).
-    const valideApres = (profil.donnees as { jetonsValidesApres?: unknown }).jetonsValidesApres;
-    if (valideApres instanceof HorodatageFs && jeton.authTime < valideApres.seconds) {
-      throw new ErreurHttp('jeton_invalide');
+    // N-10 : comme les règles, un champ présent mais qui n'est pas un horodatage (restauration, import mal
+    // sérialisé) refuse le jeton au lieu de désactiver la révocation sans bruit.
+    const donneesProfil = profil.donnees as { jetonsValidesApres?: unknown };
+    if ('jetonsValidesApres' in donneesProfil) {
+      const valideApres = donneesProfil.jetonsValidesApres;
+      if (!(valideApres instanceof HorodatageFs) || jeton.authTime < valideApres.seconds) {
+        throw new ErreurHttp('jeton_invalide');
+      }
     }
     if (acteur.claimRole !== acteur.role && !tolerer.has('claims')) throw new ErreurHttp('claims_obsoletes');
     if (

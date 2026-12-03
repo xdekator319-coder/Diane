@@ -53,6 +53,7 @@ type EntreeAvecDoc = EntreeConsentement & { doc: AvecId<Consentement> };
 
 function entree(c: AvecId<Consentement>): EntreeAvecDoc {
   return {
+    id: c.id,
     dateMs: ms(c.date),
     // Création en attente de l'horodatage serveur : la plus récente.
     creeMs: ms(c.creeLe) || Number.MAX_SAFE_INTEGER,

@@ -4,7 +4,8 @@
  * Points de terminaison (authentifiés par le jeton d'accès du compte de service, rôle firebaseauth.admin) :
  *   POST /v1/projects/{p}/accounts               création (signUp) — `customAttributes` n'y est pas accepté
  *   POST /v1/projects/{p}/accounts:update        revendications, désactivation, validSince (révocation),
- *                                                `mfa: {}` (retrait de tous les seconds facteurs), courriel vérifié
+ *                                                `mfa: {}` (retrait de tous les seconds facteurs), courriel vérifié,
+ *                                                mot de passe (`password`)
  *   POST /v1/projects/{p}/accounts:lookup        recherche par courriel ou par uid
  *   POST /v1/projects/{p}/accounts:delete        suppression
  *   POST /v1/projects/{p}/accounts:sendOobCode   PASSWORD_RESET ; `returnOobLink: true` → lien renvoyé, aucun envoi
@@ -68,6 +69,8 @@ export interface ModificationCompte {
   supprimerMfa?: boolean;
   courrielVerifie?: boolean;
   nomAffiche?: string;
+  /** Nouveau mot de passe (jamais journalisé). */
+  motDePasse?: string;
 }
 
 export class Identite {
@@ -152,6 +155,7 @@ export class Identite {
     if (m.supprimerMfa) corps.mfa = {};
     if (m.courrielVerifie !== undefined) corps.emailVerified = m.courrielVerifie;
     if (m.nomAffiche !== undefined) corps.displayName = m.nomAffiche.slice(0, 200);
+    if (m.motDePasse !== undefined) corps.password = m.motDePasse;
     await this.appeler(':update', corps);
   }
 
@@ -161,6 +165,14 @@ export class Identite {
 
   desactiver(uid: string, desactive: boolean): Promise<void> {
     return this.modifier(uid, { desactive, revoquerJetons: desactive });
+  }
+
+  /**
+   * Prise de possession (N-01) : mot de passe remplacé par une valeur aléatoire forte (inconnue de tous) et
+   * jetons de rafraîchissement révoqués, en une seule sous-requête.
+   */
+  reinitialiserAcces(uid: string): Promise<void> {
+    return this.modifier(uid, { motDePasse: motDePasseAleatoire(), revoquerJetons: true });
   }
 
   revoquerJetons(uid: string): Promise<void> {

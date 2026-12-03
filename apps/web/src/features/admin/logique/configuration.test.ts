@@ -8,8 +8,11 @@ import {
   basculeSensible,
   changementsSensiblesSecurite,
   corpsPortailBascule,
+  corpsConfigAri,
   corpsPortailComplet,
   disponibiliteFournisseurs,
+  etatAcceptationAri,
+  moduleBasculable,
   organismeEffectif,
   paragraphes,
   portailEffectif,
@@ -56,6 +59,12 @@ describe('portail', () => {
 
   it('admin délégué : seulement les drapeaux actif', () => {
     expect(corpsPortailBascule({ messagerie: false })).toEqual({ modules: { messagerie: { actif: false } } });
+  });
+
+  it('auto-inscription : bascule réservée au super administrateur (N-13)', () => {
+    expect(moduleBasculable('autoInscription', true)).toBe(true);
+    expect(moduleBasculable('autoInscription', false)).toBe(false);
+    expect(moduleBasculable('messagerie', false)).toBe(true);
   });
 
   it('confirme l’ouverture de l’auto-inscription', () => {
@@ -159,5 +168,30 @@ describe('ari', () => {
       anthropic: 'inconnue',
       aucun: 'disponible',
     });
+  });
+
+  it('acceptation du fournisseur externe liée au fournisseur (N-14)', () => {
+    const le = { seconds: 1, nanoseconds: 0 };
+    const acc = { fournisseur: 'gemini' as const, le, par: 'u1' };
+    expect(etatAcceptationAri(undefined, 'workers-ai')).toBe('sans_objet');
+    expect(etatAcceptationAri(acc, 'aucun')).toBe('sans_objet');
+    expect(etatAcceptationAri(undefined, 'gemini')).toBe('a_accepter');
+    expect(etatAcceptationAri(acc, 'gemini')).toBe('acceptee');
+    // Acceptation donnée pour un autre fournisseur : caduque.
+    expect(etatAcceptationAri(acc, 'anthropic')).toBe('a_accepter');
+  });
+
+  it('corps de la requête : jamais d’acceptation fournie, demande explicite seulement', () => {
+    const base = ariEffective({
+      fournisseur: 'gemini',
+      acceptationExterne: { fournisseur: 'gemini', le: { seconds: 1, nanoseconds: 0 }, par: 'u1' },
+    });
+    expect(base.acceptationExterne?.par).toBe('u1');
+    const corps = corpsConfigAri({ ...base, modele: '' }, true);
+    expect(corps).not.toHaveProperty('acceptationExterne');
+    expect(corps).not.toHaveProperty('fournisseurExterneAccepte');
+    expect(corps.accepterFournisseurExterne).toBe(true);
+    expect(corps.modele).toBeUndefined();
+    expect(corpsConfigAri(base, false).accepterFournisseurExterne).toBe(false);
   });
 });

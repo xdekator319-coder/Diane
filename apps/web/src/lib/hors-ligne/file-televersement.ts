@@ -61,7 +61,16 @@ const CODES_DEFINITIFS = new Set([
   'requete_invalide',
   'module_inactif',
   'compte_inactif',
+  // N-11 : dossier clos, refusé ou archivé (409), ou plafond quotidien de dépôts atteint (429). Une
+  // reprise automatique échouerait de la même façon : l'élément attend une relance manuelle ou un abandon.
+  'conflit',
+  'quota_depasse',
 ]);
+/** Précisions ajoutées au message du serveur pour les blocages N-11. */
+const CONSEILS: Partial<Record<string, string>> = {
+  conflit: 'Retirez ce fichier de la file, ou relancez-le si le dossier a été rouvert.',
+  quota_depasse: 'Relancez l’envoi demain.',
+};
 const NOM_VERROU = 'diane-file-televersement';
 const MESSAGE_ILLISIBLE =
   'Le fichier local est illisible (clé de l’appareil renouvelée). Téléversez-le de nouveau.';
@@ -89,8 +98,9 @@ export function classerErreurTeleversement(
   tentatives: number,
 ): { message: string; bloque: boolean; interrompre: boolean } {
   if (e instanceof ErreurApi) {
+    const conseil = CONSEILS[e.code];
     return {
-      message: e.message,
+      message: conseil ? `${e.message} ${conseil}` : e.message,
       bloque:
         CODES_DEFINITIFS.has(e.code) ||
         (e.code === 'introuvable' && tentatives >= MAX_TENTATIVES_INTROUVABLE),

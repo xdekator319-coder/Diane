@@ -57,6 +57,7 @@ export const CODES_ERREUR = [
   'fichier_trop_volumineux',
   'type_fichier_refuse',
   'creneau_indisponible',
+  'donnees_incoherentes',
   'service_indisponible',
   'erreur_interne',
 ] as const;
@@ -79,6 +80,7 @@ export const STATUT_HTTP_ERREUR: Record<CodeErreur, number> = {
   fichier_trop_volumineux: 413,
   type_fichier_refuse: 415,
   creneau_indisponible: 409,
+  donnees_incoherentes: 422,
   service_indisponible: 503,
   erreur_interne: 500,
 };
@@ -100,6 +102,7 @@ export const MESSAGES_ERREUR: Record<CodeErreur, string> = {
   fichier_trop_volumineux: 'Le fichier dépasse la taille maximale autorisée (15 Mo).',
   type_fichier_refuse: 'Ce type de fichier n’est pas accepté.',
   creneau_indisponible: 'Ce créneau n’est plus disponible.',
+  donnees_incoherentes: 'Les informations fournies ne correspondent pas à celles de la fiche.',
   service_indisponible: 'Le service est momentanément indisponible.',
   erreur_interne: 'Une erreur inattendue est survenue.',
 };
@@ -235,12 +238,47 @@ export const requeteBasculePortailSchema = z.object({
 export const requeteConfigSecuriteSchema = configSecuriteSaisieSchema;
 /** PUT /api/admin/config/organisme */
 export const requeteConfigOrganismeSchema = configOrganismeSaisieSchema;
-/** PUT /api/admin/config/ari */
-export const requeteConfigAriSchema = configAriSaisieSchema;
+/**
+ * PUT /api/admin/config/ari (superadmin). `acceptationExterne` est posée par le serveur, jamais fournie :
+ * `accepterFournisseurExterne: true` enregistre l'acceptation du fournisseur externe choisi (qui, quand) ;
+ * une acceptation existante pour le même fournisseur est conservée, elle devient caduque s'il change (N-14).
+ */
+export const requeteConfigAriSchema = configAriSaisieSchema
+  .omit({ acceptationExterne: true })
+  .extend({ accepterFournisseurExterne: z.boolean().default(false) });
+export type RequeteConfigAri = z.input<typeof requeteConfigAriSchema>;
 export const reponseConfigSchema = reponseOkSchema;
 
 export const NOMS_CONFIG = ['portail', 'securite', 'organisme', 'ari'] as const;
 export type NomConfig = (typeof NOMS_CONFIG)[number];
+
+/**
+ * GET /api/public/config (public, sans authentification, mis en cache 60 s) — seule source de la
+ * configuration pour une page non connectée (N-07) : les règles ne permettent plus la lecture anonyme de
+ * `config/portail` et `config/organisme`. Ni `modifiePar`, ni `modifieLe`, ni les réglages de
+ * l'auto-inscription (domaines, quota), inutiles avant la connexion.
+ */
+export const reponseConfigPubliqueSchema = z.object({
+  portail: z.object({
+    modules: z.object({
+      autoInscription: z.object({ actif: z.boolean() }),
+      priseRdv: z.object({ actif: z.boolean() }),
+      depotPieces: z.object({ actif: z.boolean() }),
+      planPartage: z.object({ actif: z.boolean() }),
+      messagerie: z.object({ actif: z.boolean() }),
+      ari: z.object({ actif: z.boolean() }),
+    }),
+  }),
+  organisme: configOrganismeSaisieSchema.pick({
+    nom: true,
+    courriel: true,
+    telephone: true,
+    adresse: true,
+    mentionsConsentement: true,
+    versionConsentement: true,
+  }),
+});
+export type ReponseConfigPublique = z.infer<typeof reponseConfigPubliqueSchema>;
 
 // ---------------------------------------------------------------------------
 // Dossiers (administration)
@@ -338,7 +376,13 @@ export type RequetePreDemande = z.infer<typeof requetePreDemandeSchema>;
 export const reponsePreDemandeSchema = z.object({ dossierId: idDocumentSchema, numero: z.string() });
 export type ReponsePreDemande = z.infer<typeof reponsePreDemandeSchema>;
 
-/** POST /api/portail/acces — crée ou lie le compte bénéficiaire d'un dossier existant. */
+/**
+ * POST /api/portail/acces — crée ou lie le compte bénéficiaire d'un dossier `actif` ou `en_attente`.
+ * `courriel` doit être celui de la fiche (`coordonnees.courriel`, comparaison sans casse ni espaces), sinon
+ * 422 `donnees_incoherentes` (N-15). Un compte EXISTANT lié au dossier voit son mot de passe remplacé par une
+ * valeur aléatoire et ses sessions révoquées, puis reçoit le lien de définition du mot de passe (N-01) :
+ * l'invitation est alors toujours envoyée, quelle que soit `envoyerInvitation`.
+ */
 export const requeteAccesPortailSchema = z.object({
   dossierId: idDocumentSchema,
   courriel: adresseCourrielSchema,
@@ -375,11 +419,6 @@ export const reponseAnnulationReservationSchema = reponseOkSchema;
 export const requeteFusionPreDossierSchema = z.object({
   preDossierId: idDocumentSchema,
   dossierCibleId: idDocumentSchema,
-  /**
-   * Le personnel atteste avoir vérifié en personne l'identité du titulaire du compte portail : seule
-   * façon de rattacher ce compte à un dossier qui n'a pas la même adresse vérifiée (tracé au journal).
-   */
-  identiteVerifieeEnPersonne: z.boolean().default(false),
 });
 export type RequeteFusionPreDossier = z.input<typeof requeteFusionPreDossierSchema>;
 export const reponseFusionPreDossierSchema = z.object({
@@ -392,10 +431,17 @@ export const reponseFusionPreDossierSchema = z.object({
    */
   termine: z.boolean(),
   /**
-   * Compte portail du pré-dossier rattaché au dossier cible (`true`), détaché faute de preuve d'identité
-   * (`false`), ou absent (pas de compte). Renseigné à l'appel final (`termine: true`).
+   * Compte portail du pré-dossier rattaché au dossier cible (`true`), détaché (`false`), ou absent (pas de
+   * compte). Renseigné à l'appel final (`termine: true`). Rattaché seulement si la cible n'a pas de compte et
+   * que l'adresse VÉRIFIÉE du compte est celle de la fiche cible ; le mot de passe est alors remplacé, les
+   * sessions révoquées et le lien de définition du mot de passe envoyé (N-01, N-02). Détaché : passer par
+   * « Accès au portail » à l'adresse de la fiche.
    */
   compteRattache: z.boolean().optional(),
+  /** Rendez-vous réservés en ligne depuis le pré-dossier, annulés (compte détaché) lors de cet appel (N-03). */
+  rendezVousAnnules: z.number().int().nonnegative().default(0),
+  /** Rendez-vous réservés en ligne depuis le pré-dossier, repris dans la cible (compte rattaché) (N-03). */
+  rendezVousRepris: z.number().int().nonnegative().default(0),
 });
 export type ReponseFusionPreDossier = z.infer<typeof reponseFusionPreDossierSchema>;
 

@@ -4,6 +4,11 @@
  * Fournisseur d'authentification : session Firebase, profil `utilisateurs/{uid}` et configuration
  * (`config/portail`, `securite`, `organisme`, `ari`) suivis en temps réel, état de session explicite
  * et `peut()` contextualisé. Voir `useAuth()`.
+ *
+ * N-07 : aucune lecture Firestore de `config/*` avant que la session soit connue ET connectée (les règles
+ * refusent la lecture anonyme). Sans session, `config.portail` et `config.organisme` viennent de
+ * `GET /api/public/config` ; en cas d'échec (hors ligne), les valeurs par défaut restent en place sans
+ * bloquer l'écran, et la lecture est relancée au retour du réseau.
  */
 import {
   DEFAUT_CONFIG_ARI,
@@ -29,6 +34,7 @@ import { onSnapshot } from 'firebase/firestore';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { definirActeurJournal } from '@/lib/audit';
+import { nomCompletProfil } from '@/lib/auth/nom';
 import type { StatutAuth } from '@/lib/auth/redirections';
 import {
   aUnFacteurTotp,
@@ -37,6 +43,7 @@ import {
   signalerConnexion,
   useSecondFacteurEnAttente,
 } from '@/lib/auth/session';
+import { configDepuisPublique, lireConfigPublique, type EtatConfigPublique } from '@/lib/config-publique';
 import { FIREBASE_CONFIGURE, obtenirAuth } from '@/lib/firebase';
 import { refs } from '@/lib/firestore/refs';
 
@@ -67,6 +74,11 @@ export interface EtatAuth {
   acteur: Acteur | null;
   /** Configuration en vigueur (temps réel, valeurs par défaut sinon). */
   config: ConfigEffective;
+  /**
+   * `config.portail` / `config.organisme` : en cours de lecture, lus (API publique sans session, Firestore une
+   * fois connecté), ou indisponibles (hors ligne : valeurs par défaut).
+   */
+  etatConfigPublique: EtatConfigPublique;
   /** Le 2FA est exigé pour ce compte (personnel et `config/securite.mfaObligatoire`). */
   mfaRequise: boolean;
   /** Message si la configuration Firebase est absente (développement). */
@@ -105,6 +117,17 @@ type EtatConfigSession = {
   securiteLue: boolean;
 };
 
+/** `config/portail` et `config/organisme` lus dans Firestore par un utilisateur connecté. */
+type EtatConfigConnectee = {
+  uid: string;
+  portail: ConfigPortail | null;
+  organisme: ConfigOrganisme | null;
+  etat: 'chargement' | 'ok' | 'erreur';
+};
+
+type EtatConfigApi =
+  { etat: 'ok'; portail: ConfigPortail; organisme: ConfigOrganisme } | { etat: 'erreur' } | null;
+
 /** Intervalle entre deux rafraîchissements forcés du jeton quand les claims divergent. */
 const DELAI_SYNCHRO_DROITS_MS = 10_000;
 const MAX_SYNCHRO_DROITS = 6;
@@ -115,10 +138,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     null,
   );
   const [etatProfil, setEtatProfil] = useState<EtatProfil | null>(null);
-  const [configPublique, setConfigPublique] = useState<{
-    portail: ConfigPortail | null;
-    organisme: ConfigOrganisme | null;
-  }>({ portail: null, organisme: null });
+  const [configApi, setConfigApi] = useState<EtatConfigApi>(null);
+  const [relanceConfigApi, setRelanceConfigApi] = useState(0);
+  const [configConnectee, setConfigConnectee] = useState<EtatConfigConnectee | null>(null);
   const [configSession, setConfigSession] = useState<EtatConfigSession | null>(null);
   const [synchro, setSynchro] = useState<{ cle: string; tentatives: number }>({ cle: '', tentatives: 0 });
   const secondFacteurEnAttente = useSecondFacteurEnAttente();
@@ -151,24 +173,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const uid = session?.utilisateur.uid ?? null;
 
-  // --- Configuration publique (lisible sans session) ---
+  // --- Configuration publique sans session : API (N-07), jamais Firestore ---
   useEffect(() => {
-    if (!FIREBASE_CONFIGURE) return;
-    const d1 = onSnapshot(
-      refs.config('portail'),
-      (s) => setConfigPublique((c) => ({ ...c, portail: s.exists() ? s.data() : null })),
-      () => undefined,
+    if (!FIREBASE_CONFIGURE || !initialise || uid) return;
+    const controleur = new AbortController();
+    lireConfigPublique(controleur.signal).then(
+      (r) => setConfigApi({ etat: 'ok', ...configDepuisPublique(r) }),
+      () => {
+        if (controleur.signal.aborted) return;
+        // Hors ligne ou panne : on garde une lecture antérieure réussie, sinon les valeurs par défaut.
+        setConfigApi((c) => (c?.etat === 'ok' ? c : { etat: 'erreur' }));
+      },
     );
-    const d2 = onSnapshot(
-      refs.config('organisme'),
-      (s) => setConfigPublique((c) => ({ ...c, organisme: s.exists() ? s.data() : null })),
-      () => undefined,
-    );
-    return () => {
-      d1();
-      d2();
-    };
-  }, []);
+    return () => controleur.abort();
+  }, [initialise, uid, relanceConfigApi]);
+
+  // Échec de la lecture publique : nouvelle tentative au retour du réseau.
+  const configApiEnErreur = configApi?.etat === 'erreur';
+  useEffect(() => {
+    if (!configApiEnErreur || uid) return;
+    const relancer = () => setRelanceConfigApi((n) => n + 1);
+    window.addEventListener('online', relancer);
+    return () => window.removeEventListener('online', relancer);
+  }, [configApiEnErreur, uid]);
 
   // --- Profil et configuration réservée aux utilisateurs connectés ---
   useEffect(() => {
@@ -195,6 +222,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           securiteLue: true,
         })),
     );
+    // `config/portail` et `config/organisme` : lus seulement une fois connecté (N-07).
+    const majConnectee = (m: Partial<Omit<EtatConfigConnectee, 'uid'>>) =>
+      setConfigConnectee((c) => ({
+        uid,
+        portail: c?.uid === uid ? c.portail : null,
+        organisme: c?.uid === uid ? c.organisme : null,
+        etat: c?.uid === uid ? c.etat : 'chargement',
+        ...m,
+      }));
+    const dPortail = onSnapshot(
+      refs.config('portail'),
+      (s) => majConnectee({ portail: s.exists() ? s.data() : null, etat: 'ok' }),
+      () => majConnectee({ etat: 'erreur' }),
+    );
+    const dOrganisme = onSnapshot(
+      refs.config('organisme'),
+      (s) => majConnectee({ organisme: s.exists() ? s.data() : null }),
+      () => undefined,
+    );
     const dAri = onSnapshot(
       refs.config('ari'),
       (s) =>
@@ -209,20 +255,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       dProfil();
       dSecurite();
+      dPortail();
+      dOrganisme();
       dAri();
     };
   }, [uid]);
 
   // --- Dérivation de l'état ---
+  const cc = uid && configConnectee?.uid === uid ? configConnectee : null;
   const config = useMemo<ConfigEffective>(() => {
     const cs = configSession && configSession.uid === uid ? configSession : null;
+    const api = configApi?.etat === 'ok' ? configApi : null;
     return {
-      portail: configPublique.portail ?? CONFIG_DEFAUT.portail,
-      organisme: configPublique.organisme ?? CONFIG_DEFAUT.organisme,
+      portail: cc?.portail ?? api?.portail ?? CONFIG_DEFAUT.portail,
+      organisme: cc?.organisme ?? api?.organisme ?? CONFIG_DEFAUT.organisme,
       securite: cs?.securite ?? CONFIG_DEFAUT.securite,
       ari: cs?.ari ?? CONFIG_DEFAUT.ari,
     };
-  }, [configPublique, configSession, uid]);
+  }, [cc, configApi, configSession, uid]);
+
+  const etatConfigPublique: EtatConfigPublique = (() => {
+    if (!FIREBASE_CONFIGURE) return 'erreur';
+    if (!initialise) return 'chargement';
+    if (uid) {
+      if (!cc || cc.etat === 'chargement') return 'chargement';
+      return cc.etat === 'ok' || configApi?.etat === 'ok' ? 'ok' : 'erreur';
+    }
+    return configApi === null ? 'chargement' : configApi.etat;
+  })();
 
   const securiteLue = !!configSession && configSession.uid === uid && configSession.securiteLue;
   const profilCourant = etatProfil && etatProfil.uid === uid ? etatProfil : null;
@@ -303,7 +363,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     definirActeurJournal({
       uid: acteur.uid,
       role: acteur.role,
-      nom: `${profil.prenom} ${profil.nom}`.trim(),
+      nom: nomCompletProfil(profil),
+      dossierId: profil.dossierId ?? null,
     });
     if (consommerConnexionRecente()) signalerConnexion();
   }, [acteur, profil]);
@@ -341,6 +402,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       claims,
       acteur,
       config,
+      etatConfigPublique,
       mfaRequise,
       erreurConfiguration: FIREBASE_CONFIGURE
         ? null
@@ -348,7 +410,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       peut,
       rafraichir,
     }),
-    [statut, session, profil, claims, acteur, config, mfaRequise, peut, rafraichir],
+    [statut, session, profil, claims, acteur, config, etatConfigPublique, mfaRequise, peut, rafraichir],
   );
 
   return <ContexteAuth.Provider value={valeur}>{children}</ContexteAuth.Provider>;

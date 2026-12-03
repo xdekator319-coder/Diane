@@ -63,6 +63,28 @@ describe.skipIf(!SOUS_EMULATEUR)('audit et notifications', () => {
       await ko(benef({ action: 'effacement', cible: { type: 'utilisateur', id: 'benef' } }, 'b8'));
     });
 
+    // N-07 : un compte du portail sans dossier lié ne crée aucune entrée (écritures sans plafond).
+    it('bénéficiaire sans dossier lié : aucune entrée, pas même sur son propre compte', async () => {
+      const sans = (o: Record<string, unknown>, id: string) =>
+        setDoc(
+          doc(bd(t.env, 'beneficiaireSansDossier'), `audit/${id}`),
+          nouvelAudit('benef-sans', 'beneficiaire', o),
+        );
+      await ko(sans({ action: 'modification', cible: { type: 'utilisateur', id: 'benef-sans' } }, 's1'));
+      await ko(sans({ action: 'modification', cible: { type: 'droits', dossierId: 'D1' } }, 's2'));
+      await ko(sans({ action: 'creation', cible: { type: 'message', id: 'x' } }, 's3'));
+      // Avec un dossier lié (même pré-dossier) : la cible `utilisateur` reste permise.
+      await ok(
+        setDoc(
+          doc(bd(t.env, 'beneficiairePre'), 'audit/s4'),
+          nouvelAudit('benef-pre', 'beneficiaire', {
+            action: 'modification',
+            cible: { type: 'utilisateur', id: 'benef-pre' },
+          }),
+        ),
+      );
+    });
+
     // S-05 : entrée forgée (action réservée au serveur, cible hors liste, nom d'acteur usurpé).
     it('entrée forgée refusée : actions serveur, cible inconnue, acteurNom usurpé', async () => {
       for (const action of ['connexion', 'permission', 'configuration', 'ari', 'effacement']) {

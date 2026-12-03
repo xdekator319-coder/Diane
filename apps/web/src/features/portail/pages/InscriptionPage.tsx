@@ -5,7 +5,7 @@ import { adresseCourrielSchema, reponseInscriptionSchema } from '@diane/shared';
 import { CheckCircle2Icon, EyeIcon, EyeOffIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { z } from 'zod';
 
@@ -27,7 +27,6 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { appelApi, ErreurApi } from '@/lib/api';
 import { CHEMINS, connecter, destinationParDefaut, useAuth } from '@/lib/auth';
-import { refs, useDocument } from '@/lib/firestore';
 
 import { CoordonneesOrganisme } from '../composants/CoordonneesOrganisme';
 import { IndicateurMotDePasse } from '../composants/IndicateurMotDePasse';
@@ -73,14 +72,15 @@ function useNavigateur(): boolean {
   );
 }
 
-/** `/inscription/` : création d'un compte sur l'espace en ligne (module « auto-inscription »). */
+/**
+ * `/inscription/` : création d'un compte sur l'espace en ligne (module « auto-inscription »).
+ * N-07 : page non connectée → configuration lue par l'API publique (`useAuth().config`), jamais Firestore.
+ */
 export default function InscriptionPage() {
-  const { statut, profil } = useAuth();
+  const { statut, profil, config, etatConfigPublique } = useAuth();
   const navigateur = useNavigateur();
-  const portail = useDocument(useMemo(() => (navigateur ? refs.config('portail') : null), [navigateur]));
-  const organisme = useDocument(useMemo(() => (navigateur ? refs.config('organisme') : null), [navigateur]));
 
-  if (!navigateur || portail.chargement || organisme.chargement || statut === 'chargement') {
+  if (!navigateur || etatConfigPublique === 'chargement' || statut === 'chargement') {
     return <Chargement variante="page" />;
   }
 
@@ -94,7 +94,7 @@ export default function InscriptionPage() {
     );
   }
 
-  if (portail.erreur) {
+  if (etatConfigPublique === 'erreur') {
     return (
       <CadreAuthentification titre="Créer mon compte">
         <Alert variant="destructive">
@@ -105,7 +105,7 @@ export default function InscriptionPage() {
     );
   }
 
-  const actif = portail.donnees?.modules.autoInscription.actif ?? false;
+  const actif = config.portail.modules.autoInscription.actif;
   if (!actif) {
     return (
       <CadreAuthentification
@@ -123,11 +123,11 @@ export default function InscriptionPage() {
           <AlertTitle>L’ouverture d’un dossier en ligne n’est pas disponible pour le moment</AlertTitle>
           <AlertDescription>Contactez-nous directement : nous vous aiderons.</AlertDescription>
         </Alert>
-        {organisme.donnees && <CoordonneesOrganisme organisme={organisme.donnees} />}
+        <CoordonneesOrganisme organisme={config.organisme} />
       </CadreAuthentification>
     );
   }
-  return <FormulaireInscription mentions={organisme.donnees?.mentionsConsentement ?? null} />;
+  return <FormulaireInscription mentions={config.organisme.mentionsConsentement} />;
 }
 
 function FormulaireInscription({ mentions }: { mentions: string | null }) {

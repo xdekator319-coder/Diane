@@ -5,12 +5,18 @@ import type { ConfigPortailSaisie, ConfigSecuriteSaisie, ContextePermission } fr
 
 import type { DocFs } from './firestore';
 
-/** Sous-collections d'un dossier (docs/ARCHITECTURE.md §4). */
+/**
+ * Sous-collections d'un dossier (docs/ARCHITECTURE.md §4), parcourues par l'effacement définitif et l'export
+ * (droit d'accès). Toute sous-collection déclarée sous `match /dossiers/{dossierId}` dans
+ * `firebase/firestore.rules` doit y figurer, ou dans `SOUS_COLLECTIONS_HORS_EFFACEMENT` avec sa raison
+ * (contrôlé par `test/sous-collections.test.ts`, N-06).
+ */
 export const SOUS_COLLECTIONS_DOSSIER = [
   'contacts',
   'foyer',
   'consentements',
   'evaluations',
+  'clotures',
   'historique',
   'documents',
   'notes',
@@ -22,6 +28,12 @@ export const SOUS_COLLECTIONS_DOSSIER = [
   'interne',
 ] as const;
 export type SousCollectionDossier = (typeof SOUS_COLLECTIONS_DOSSIER)[number];
+
+/**
+ * Sous-collections des règles volontairement absentes de `SOUS_COLLECTIONS_DOSSIER` (nom → raison).
+ * Vide aujourd'hui : toute exception doit être justifiée ici.
+ */
+export const SOUS_COLLECTIONS_HORS_EFFACEMENT: Readonly<Record<string, string>> = {};
 
 export interface DossierServeur {
   id: string;

@@ -16,6 +16,7 @@ import { routesAdminUtilisateurs } from './routes/admin-utilisateurs';
 import { routesFichiers } from './routes/fichiers';
 import { routesFusion } from './routes/fusion';
 import { routesPortail } from './routes/portail';
+import { routesPublic } from './routes/public';
 import { routesSession } from './routes/session';
 import { routesStatistiques } from './routes/statistiques';
 
@@ -28,7 +29,10 @@ app.use('*', async (c, next) => {
   const h = c.res.headers;
   appliquerEntetesBase(h);
   h.set('X-Requete-Id', id);
-  if (!h.has('cache-control') || !/no-store/.test(h.get('cache-control') ?? ''))
+  // Seules les routes publiques (`/api/public/*`, sans donnée personnelle) peuvent être mises en cache.
+  const cachePublic =
+    c.req.path.startsWith('/api/public/') && /^public, max-age=\d+$/.test(h.get('cache-control') ?? '');
+  if (!cachePublic && (!h.has('cache-control') || !/no-store/.test(h.get('cache-control') ?? '')))
     h.set('Cache-Control', 'no-store');
   if (!h.has('content-security-policy')) {
     h.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
@@ -36,6 +40,7 @@ app.use('*', async (c, next) => {
 });
 
 app.route('/', routesSession);
+app.route('/public', routesPublic);
 app.route('/admin/utilisateurs', routesAdminUtilisateurs);
 app.route('/admin/config', routesAdminConfig);
 app.route('/admin/dossiers', routesAdminDossiers);

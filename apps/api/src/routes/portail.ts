@@ -2,9 +2,13 @@
  * Portail bénéficiaire.
  *
  * POST   /api/portail/inscription                 public (module autoInscription) — réponse neutre
- * POST   /api/portail/pre-demande                 bénéficiaire sans dossier — pré-dossier + détection de doublons
+ * POST   /api/portail/pre-demande                 bénéficiaire sans dossier, adresse vérifiée — pré-dossier +
+ *                                                 détection de doublons
  * POST   /api/portail/acces                       personnel rédacteur de la fiche — crée/lie le compte bénéficiaire
- * POST   /api/portail/reservations                bénéficiaire (module priseRdv) — transaction créneau → rendez-vous
+ *                                                 à l'adresse de la fiche (N-15) ; un compte existant est d'abord
+ *                                                 repris en main (mot de passe, sessions, lien : N-01)
+ * POST   /api/portail/reservations                bénéficiaire d'un dossier `actif` (module priseRdv, N-03) —
+ *                                                 transaction créneau → rendez-vous
  * DELETE /api/portail/reservations/:rendezVousId  bénéficiaire — annulation
  */
 import {
@@ -26,6 +30,7 @@ import {
   requetePreDemandeSchema,
   requeteReservationSchema,
   reponseAccesPortailSchema,
+  ROLES_PERSONNEL,
   reponsePreDemandeSchema,
   reponseReservationSchema,
   scoreDoublon,
@@ -43,7 +48,7 @@ import type { AppEnv } from '../env';
 import { acteurDepuisDoc } from '../lib/acteur';
 import { ecritureAudit } from '../lib/audit';
 import { authentifier, exigerRole } from '../lib/auth';
-import { lireConfigs } from '../lib/config';
+import { lireConfigPubliqueEnCache, lireConfigs } from '../lib/config';
 import { contexteDossier, dossierDepuisDoc } from '../lib/dossiers';
 import { ErreurHttp } from '../lib/erreurs';
 import {
@@ -61,6 +66,7 @@ import {
 import { ErreurIdentite } from '../lib/identite';
 import { ipClient, LIMITES, limiteMemoire, verifierLimite, verifierLimites } from '../lib/limites';
 import { ecritureNotification, lienDossier } from '../lib/notifications';
+import { normaliserCourriel, prendrePossessionCompte } from '../lib/rattachement';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { dateLocaleFuseau, moisFuseau } from '../lib/temps';
 import { lireJson, lireParametres } from '../lib/validation';
@@ -74,8 +80,13 @@ export const DELAI_ANNULATION_HEURES = 24;
 export const DELAI_RESERVATION_HEURES = 2;
 /** Nombre maximal de doublons potentiels consignés. */
 const MAX_DOUBLONS = 20;
-/** Nombre maximal de destinataires d'une notification de pré-dossier. */
-const MAX_DESTINATAIRES = 50;
+/**
+ * Nombre maximal de destinataires de la notification d'une pré-demande (N-16) : chaque pré-demande coûte au
+ * plus ce nombre d'écritures de notification (l'accueil et les administrateurs habilités, dans cet ordre).
+ */
+export const MAX_DESTINATAIRES_PRE_DEMANDE = 10;
+/** Statuts de dossier pour lesquels le portail peut être ouvert (N-15). */
+export const STATUTS_ACCES_PORTAIL: readonly string[] = ['actif', 'en_attente'];
 
 /** Compteur mensuel des pré-demandes (quota). */
 export const cheminQuotaPortail = (mois: string): string => `limites/quota_portail_${mois}`;
@@ -103,8 +114,9 @@ routesPortail.post('/inscription', async (c) => {
   const ip = ipClient(c);
   limiteMemoire(LIMITES.inscriptionIp, ip);
 
-  // Lecture seule : module inactif → refus sans écriture.
-  const { configs } = await lireConfigs(fs, ['portail', 'organisme']);
+  // N-07 : configuration lue dans le cache en mémoire (au plus une lecture par minute et par isolat) ;
+  // module inactif → refus sans écriture.
+  const configs = await lireConfigPubliqueEnCache(fs);
   const ai = configs.portail.modules.autoInscription;
   if (!ai.actif) throw new ErreurHttp('module_inactif');
   // Compteurs persistants (IP + plafond global du jour) en un seul commit.
@@ -248,6 +260,14 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
   const fs = firestoreServeur(c.env);
   const ip = ipClient(c);
   limiteMemoire(LIMITES.preDemandeIp, ip);
+  // S-27 : une pré-demande n'est acceptée que d'un compte dont l'adresse a été confirmée (le portail envoie
+  // le lien de confirmation dès l'arrivée) ; avant toute lecture ou écriture Firestore.
+  if (!c.var.jeton.courrielVerifie) {
+    throw new ErreurHttp(
+      'acces_refuse',
+      'Confirmez d’abord votre adresse courriel (lien reçu par courriel), puis transmettez votre demande.',
+    );
+  }
 
   const maintenant = new Date();
   const { configs: cfg0 } = await lireConfigs(fs, ['organisme']);
@@ -269,16 +289,6 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
   }
   const quotaDoc = docs.get(cheminQuotaPortail(mois));
   if (quotaAtteint(ai.quotaMensuel, quotaDoc)) throw new ErreurHttp('quota_depasse');
-  // S-27 : les comptes à l'adresse non vérifiée ne peuvent consommer que la moitié du quota mensuel ;
-  // le reste est réservé aux adresses vérifiées (un tiers ne peut pas l'épuiser avec des adresses jetables).
-  const courrielVerifie = c.var.jeton.courrielVerifie;
-  if (
-    ai.quotaMensuel !== null &&
-    !courrielVerifie &&
-    Number(quotaDoc?.donnees.nonVerifiees ?? 0) >= Math.floor(ai.quotaMensuel / 2)
-  ) {
-    throw new ErreurHttp('quota_depasse');
-  }
   await verifierLimites(c.env, fs, [
     { regle: LIMITES.preDemandeUid, identifiant: a.uid },
     { regle: LIMITES.preDemandeIp, identifiant: ip },
@@ -300,6 +310,7 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
   const base = `dossiers/${id}`;
   const audit = { creeLe: HEURE_SERVEUR, creePar: a.uid, modifieLe: HEURE_SERVEUR, modifiePar: a.uid };
   const ecritures: Ecriture[] = [];
+  const consentementId = idAleatoire();
 
   ecritures.push({
     type: 'creer',
@@ -322,10 +333,12 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
       // L'urgence est évaluée par l'équipe : l'auto-évaluation n'alimente pas la priorisation.
       urgenceGlobale: null,
       urgences: {},
+      // N-09 : le statut `valide` référence la pièce de consentement créée dans le même lot.
       consentement: {
         statut: 'valide',
         partageEquipe: corps.consentement.partageEquipe,
         partagePartenaires: corps.consentement.partagePartenaires,
+        pieceId: consentementId,
       },
       ...audit,
     },
@@ -335,7 +348,6 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
     ecritures.push({ type: 'creer', chemin: `${base}/foyer/${idAleatoire()}`, donnees: { ...m, ...audit } });
   }
 
-  const consentementId = idAleatoire();
   ecritures.push({
     type: 'creer',
     chemin: `${base}/consentements/${consentementId}`,
@@ -410,23 +422,22 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
     type: 'modifier',
     chemin: cheminQuotaPortail(mois),
     precondition: 'aucune',
-    champs: {
-      preDemandes: incrementer(1),
-      mois,
-      ...(courrielVerifie ? {} : { nonVerifiees: incrementer(1) }),
-    },
+    champs: { preDemandes: incrementer(1), mois },
   });
 
-  // Notification aux comptes d'accueil et aux administrateurs habilités à valider les pré-dossiers.
+  // Notification aux comptes d'accueil et aux administrateurs habilités à valider les pré-dossiers, au plus
+  // MAX_DESTINATAIRES_PRE_DEMANDE (N-16) ; l'accueil d'abord, puisque c'est lui qui traite la file.
   const equipe = await fs.requete({
     collection: 'utilisateurs',
     filtres: [['role', 'in', ['accueil', 'admin', 'superadmin']]],
     champs: ['role', 'actif', 'permissions', 'poles'],
-    limite: 300,
+    limite: 100,
   });
+  const ordre = (r: unknown): number => (r === 'accueil' ? 0 : r === 'admin' ? 1 : 2);
+  equipe.sort((x, y) => ordre(x.donnees.role) - ordre(y.donnees.role));
   let n = 0;
   for (const u of equipe) {
-    if (n >= MAX_DESTINATAIRES) break;
+    if (n >= MAX_DESTINATAIRES_PRE_DEMANDE) break;
     const membre = acteurDepuisDoc(u.id, u, { role: null, secondFacteur: null });
     // Même condition que la page /pre-dossiers/ et son entrée de navigation.
     if (!membre.actif || !peutTraiterPreDossiers((cap, ctx) => peut(membre, cap, ctx))) continue;
@@ -487,6 +498,24 @@ routesPortail.post('/acces', authentifier(), async (c) => {
   if (!peut(a, 'dossier.lireBase', ctx)) throw new ErreurHttp('introuvable', 'Dossier introuvable.');
   if (!peut(a, 'dossier.modifierBase', ctx)) throw new ErreurHttp('acces_refuse');
 
+  // N-15 : portail ouvert seulement pour un dossier ouvert, et à l'adresse de la fiche (changer l'adresse
+  // reste un acte distinct, journalisé, sur la fiche elle-même).
+  if (!STATUTS_ACCES_PORTAIL.includes(dossier.statut)) {
+    throw new ErreurHttp(
+      'conflit',
+      'Le portail ne peut être ouvert que pour un dossier actif ou en attente.',
+    );
+  }
+  const courrielFiche = normaliserCourriel(
+    (dossier.donnees.coordonnees as { courriel?: unknown } | undefined)?.courriel,
+  );
+  if (!courrielFiche || normaliserCourriel(corps.courriel) !== courrielFiche) {
+    throw new ErreurHttp(
+      'donnees_incoherentes',
+      'L’adresse doit être celle de la fiche du dossier. Mettez d’abord à jour le courriel de la fiche.',
+    );
+  }
+
   const idt = identiteServeur(c.env);
   const compte = await idt.chercherParCourriel(corps.courriel);
 
@@ -517,6 +546,7 @@ routesPortail.post('/acces', authentifier(), async (c) => {
   const ecritures: Ecriture[] = [];
   let uid: string;
   let cree = false;
+  let invitation: { courrielEnvoye: boolean; lien?: string } | null = null;
   if (compte) {
     // S-01 : on ne lie à un dossier qu'un compte dont l'adresse a été vérifiée par son titulaire.
     if (!compte.courrielVerifie) {
@@ -526,22 +556,31 @@ routesPortail.post('/acces', authentifier(), async (c) => {
       );
     }
     const profil = await fs.lire(`utilisateurs/${compte.uid}`);
-    if (profil && profil.donnees.role !== 'beneficiaire') {
+    if (
+      (profil && profil.donnees.role !== 'beneficiaire') ||
+      (ROLES_PERSONNEL as readonly unknown[]).includes(compte.revendications.role)
+    ) {
       throw new ErreurHttp('conflit', 'Cette adresse appartient à un compte du personnel.');
     }
     if (profil && typeof profil.donnees.dossierId === 'string' && profil.donnees.dossierId !== dossier.id) {
       throw new ErreurHttp('conflit', 'Ce compte est déjà lié à un autre dossier.');
     }
     uid = compte.uid;
+    // N-01 : le compte a pu être créé par un tiers avec l'adresse de la personne. Avant de le lier : mot de
+    // passe remplacé, sessions révoquées, lien de définition du mot de passe envoyé à l'adresse. Un échec
+    // lève une erreur ici : rien n'est lié.
+    invitation = await prendrePossessionCompte(idt, c.env, uid, compte.courriel ?? corps.courriel);
     if (profil) {
       ecritures.push({
         type: 'modifier',
         chemin: `utilisateurs/${uid}`,
-        champs: { dossierId: dossier.id, modifieLe: HEURE_SERVEUR },
+        champs: { dossierId: dossier.id, jetonsValidesApres: HEURE_SERVEUR, modifieLe: HEURE_SERVEUR },
         precondition: { majLe: profil.majLe },
       });
     } else {
-      ecritures.push(profilBeneficiaire(uid, corps.courriel, identite, dossier.id, a.uid));
+      ecritures.push(
+        profilBeneficiaire(uid, corps.courriel, identite, dossier.id, a.uid, { jetonsValidesApres: true }),
+      );
     }
     if (compte.revendications.role !== 'beneficiaire') {
       await idt.definirRevendications(uid, { ...compte.revendications, role: 'beneficiaire' });
@@ -567,9 +606,25 @@ routesPortail.post('/acces', authentifier(), async (c) => {
       acteur: a,
       action: 'creation',
       cible: { type: 'utilisateur', id: uid, dossierId: dossier.id },
-      details: cree ? 'Compte du portail créé et lié au dossier' : 'Compte existant lié au dossier',
+      details: cree
+        ? 'Compte du portail créé et lié au dossier (adresse de la fiche)'
+        : 'Compte existant lié au dossier (adresse de la fiche) : mot de passe remplacé, sessions révoquées, lien de définition du mot de passe envoyé',
     }),
   );
+  // N-15 : le référent (à défaut, le premier membre de l'équipe) est prévenu de l'ouverture du portail.
+  const responsable = dossier.referentId ?? dossier.equipeIds[0] ?? null;
+  if (responsable && responsable !== a.uid) {
+    ecritures.push(
+      ecritureNotification({
+        destinataireId: responsable,
+        type: 'systeme',
+        titre: `Accès au portail ouvert (${dossier.numero})`,
+        corps: 'Un compte du portail a été lié à ce dossier, à l’adresse courriel de la fiche.',
+        lien: lienDossier(dossier.id),
+        dossierId: dossier.id,
+      }),
+    );
+  }
   try {
     if (cree) await idt.definirRevendications(uid, { role: 'beneficiaire' });
     await fs.ecrireLot(ecritures);
@@ -581,7 +636,7 @@ routesPortail.post('/acces', authentifier(), async (c) => {
     throw e;
   }
 
-  const invitation = await inviterParCourriel(idt, c.env, corps.courriel, corps.envoyerInvitation);
+  invitation ??= await inviterParCourriel(idt, c.env, corps.courriel, corps.envoyerInvitation);
   return c.json(
     reponseAccesPortailSchema.parse({
       uid,
@@ -599,6 +654,7 @@ function profilBeneficiaire(
   identite: { nom?: string; prenom?: string },
   dossierId: string,
   par: string,
+  o: { jetonsValidesApres?: boolean } = {},
 ): Ecriture {
   return {
     type: 'creer',
@@ -610,6 +666,7 @@ function profilBeneficiaire(
       role: 'beneficiaire',
       actif: true,
       dossierId,
+      ...(o.jetonsValidesApres ? { jetonsValidesApres: HEURE_SERVEUR } : {}),
       creeLe: HEURE_SERVEUR,
       creePar: par,
       modifieLe: HEURE_SERVEUR,
@@ -622,6 +679,8 @@ function profilBeneficiaire(
 // ---------------------------------------------------------------------------
 
 const STATUTS_RDV_ACTIFS = ['planifie', 'confirme'];
+/** Statuts de dossier ouvrant la réservation en ligne (N-03 ; pré-dossier : adresse vérifiée exigée). */
+const STATUTS_RESERVATION_EN_LIGNE = ['actif', 'pre_dossier'] as const;
 
 routesPortail.post('/reservations', authentifier(), exigerRole('beneficiaire'), async (c) => {
   const corps = await lireJson(c, requeteReservationSchema);
@@ -641,6 +700,22 @@ routesPortail.post('/reservations', authentifier(), exigerRole('beneficiaire'), 
       const docDossier = docs.get(`dossiers/${dossierId}`);
       if (!creneau || creneau.donnees.statut !== 'libre') throw new ErreurHttp('creneau_indisponible');
       if (!docDossier || docDossier.donnees.beneficiaireUid !== a.uid) throw new ErreurHttp('acces_refuse');
+      // N-03 : réservation en ligne sur un dossier actif, ou sur un pré-dossier (premier créneau dès la
+      // pré-demande) si l'adresse du compte est vérifiée ; jamais en attente, refusé, clos ou archivé. À la
+      // fusion, une réservation faite depuis le pré-dossier est annulée si le compte n'est pas rattaché.
+      const statutDossier = docDossier.donnees.statut;
+      if (statutDossier === 'pre_dossier' && !c.var.jeton.courrielVerifie) {
+        throw new ErreurHttp(
+          'acces_refuse',
+          'Confirmez d’abord votre adresse courriel (lien reçu par courriel) pour réserver un rendez-vous.',
+        );
+      }
+      if (!(STATUTS_RESERVATION_EN_LIGNE as readonly unknown[]).includes(statutDossier)) {
+        throw new ErreurHttp(
+          'acces_refuse',
+          'La réservation en ligne n’est pas possible pour ce dossier : contactez l’équipe.',
+        );
+      }
       const debut = enMs(creneau.donnees.debut);
       const fin = enMs(creneau.donnees.fin);
       if (debut === null || fin === null || debut < Date.now() + DELAI_RESERVATION_HEURES * 3600_000) {

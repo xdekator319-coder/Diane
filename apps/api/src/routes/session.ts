@@ -14,6 +14,7 @@ import type { AppEnv } from '../env';
 import { ecritureAudit } from '../lib/audit';
 import { authentifier } from '../lib/auth';
 import { HEURE_SERVEUR } from '../lib/firestore';
+import { LIMITES, limiteMemoire, verifierLimite } from '../lib/limites';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { lireJson } from '../lib/validation';
 
@@ -51,7 +52,12 @@ routesSession.get('/moi', authentifier({ tolerer: ['mfa', 'claims'] }), async (c
 routesSession.post('/session/connexion', authentifier(), async (c) => {
   await lireJson(c, requeteConnexionSchema);
   const a = c.var.acteur;
-  await firestoreServeur(c.env).ecrireLot([
+  const fs = firestoreServeur(c.env);
+  // N-07 : deux écritures par appel → plafond par compte, d'abord en mémoire (gratuit), puis persistant
+  // (une écriture, moins chère que ce qu'elle protège ; un compteur saturé n'est plus réécrit par l'isolat).
+  limiteMemoire(LIMITES.connexionUid, a.uid);
+  await verifierLimite(c.env, fs, LIMITES.connexionUid, a.uid);
+  await fs.ecrireLot([
     { type: 'modifier', chemin: `utilisateurs/${a.uid}`, champs: { derniereConnexion: HEURE_SERVEUR } },
     ecritureAudit({
       acteur: a,

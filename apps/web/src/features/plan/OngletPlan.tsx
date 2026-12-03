@@ -21,7 +21,7 @@ import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Textarea } from '@/components/ui/textarea';
-import { useAuth } from '@/lib/auth';
+import { nomCompletProfil, useAuth } from '@/lib/auth';
 import { dateCivileAujourdhui } from '@/lib/dates';
 import { refs, useCollection } from '@/lib/firestore';
 import { estEnLigne } from '@/lib/hors-ligne';
@@ -297,7 +297,8 @@ export function OngletPlan({
       instantane: instantanePlan(objectifs, toutesEtapes),
       commentaire,
       uid,
-      nom: profil ? `${profil.prenom} ${profil.nom}`.trim() : '',
+      // S-17 : exactement le « prénom nom » attendu par les règles (aucun trim).
+      nom: nomCompletProfil(profil),
     });
     message('Révision du plan enregistrée');
     setCommentaire('');

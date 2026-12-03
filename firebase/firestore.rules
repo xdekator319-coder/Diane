@@ -10,7 +10,9 @@ rules_version = '2';
 //
 // Structure : chaque règle calcule UNE fois le profil de l'appelant (`profil()`) puis le transmet (`p`) aux
 // fonctions de capacité. Cela borne le nombre d'expressions évaluées (limite de 1 000 par requête) et le nombre
-// de lectures get() (utilisateurs/{uid}, config/securite, config/portail, dossier parent : ≤ 4 par document).
+// de lectures get() (utilisateurs/{uid}, config/securite, config/portail, dossier parent ; s'y ajoutent, au cas par
+// cas, les profils equipe/{uid} vérifiés, la pièce de consentement citée (N-09) et le compte lié validé (N-02) :
+// toujours sous la limite de 10 par requête simple, 20 par lot).
 // =============================================================================
 
 service cloud.firestore {
@@ -180,6 +182,19 @@ service cloud.firestore {
       return ['social', 'logement', 'insertion', 'aide_materielle', 'psychosocial'];
     }
 
+    // S-16 : `lieu` d'un rendez-vous ou d'un créneau, aligné sur lieuRendezVousSchema (packages/shared) : clés
+    // fermées, type connu, salleId ≤ 200 sans « / », salleNom ≤ 200, adresse et details ≤ 2 000.
+    // (RE2 borne une répétition à 1 000 : 2 000 = deux répétitions de 1 000.)
+    function lieuValide(l) {
+      return l is map
+        && l.keys().hasOnly(['type', 'salleId', 'salleNom', 'adresse', 'details'])
+        && l.get('type', null) in ['salle', 'domicile', 'exterieur', 'telephone', 'visio']
+        && l.get('salleId', 'x').matches('[^/]{1,200}')
+        && l.get('salleNom', '').matches('(?s).{0,200}')
+        && l.get('adresse', '').matches('(?s).{0,1000}.{0,1000}')
+        && l.get('details', '').matches('(?s).{0,1000}.{0,1000}');
+    }
+
     // Champs d'audit d'un document métier créé par le client (horodatages = serverTimestamp()).
     function auditCreation(n) {
       return n.creePar == request.auth.uid && n.creeLe == request.time
@@ -287,12 +302,13 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // config/* — portail et organisme : publics ; securite et ari : tout utilisateur connecté.
-    // Aucune écriture client (API).
+    // config/* — portail, organisme, securite, ari : tout utilisateur connecté. Aucune écriture client (API).
+    // N-07 : plus aucune lecture anonyme (épuisement du quota de lectures, `modifiePar` exposé) ; les pages non
+    // connectées passent par l'API (`GET /api/public/config`, avec cache). Les get() internes des règles
+    // (portail(), securite()) ne dépendent pas de cette règle.
     // =========================================================================
     match /config/{nom} {
-      allow get: if nom in ['portail', 'organisme']
-        || (connecte() && nom in ['securite', 'ari']);
+      allow get: if connecte() && nom in ['portail', 'organisme', 'securite', 'ari'];
       allow list, write: if false;
     }
 
@@ -336,15 +352,18 @@ service cloud.firestore {
       }
       // Bénéficiaire : seulement les actions du portail (pièce déposée, message, mot de passe, export, demandes
       // d'accès/rectification/retrait), toujours sur SON dossier ou son propre compte ; détails courts.
+      // N-07 : un bénéficiaire sans dossier lié (`dossierId` absent : compte auto-inscrit) ne crée aucune entrée,
+      // pas même sur la cible `utilisateur` (écritures sans plafond) ; ses actions sont journalisées par l'API.
       function actionBeneficiaire(p, n) {
         return beneficiaire(p)
+          && p.dossierId is string
           && ((n.action == 'creation' && n.cible.type in ['document', 'message'])
               || (n.action == 'modification' && n.cible.type in ['utilisateur', 'droits', 'consentement'])
               // S-29 : téléchargement par le bénéficiaire de la copie de SES données (droit d'accès).
               || (n.action == 'export' && n.cible.type == 'droits'))
           && (n.cible.type == 'utilisateur'
               ? (n.cible.get('id', null) == p.uid && !('dossierId' in n.cible))
-              : (p.dossierId is string && n.cible.get('dossierId', null) == p.dossierId))
+              : n.cible.get('dossierId', null) == p.dossierId)
           && texteOpt(n, 'details', 500);
       }
       function auditValide(p, n) {
@@ -495,9 +514,11 @@ service cloud.firestore {
         return c is map
           && c.keys().hasOnly(['telephones', 'courriel', 'adresse', 'sansDomicileFixe', 'adresseDomiciliation',
                                'preferenceContact'])
-          // Téléphones : liste d'au plus 10 éléments ; le contenu de chaque numéro n'est pas validé ici (une
-          // boucle déroulée sur 10 cartes dépasse à elle seule le budget de 1000 expressions — mesuré) : il l'est
-          // par telephoneSchema côté client et API (limite connue, firebase/README.md).
+          // Téléphones : liste d'au plus 10 éléments ; le contenu de chaque numéro n'est pas validé ici. Remesuré
+          // (contre-audit S-16) : une validation par carte (clés, motif du numéro, type, `principal`) épuise le
+          // budget de 1000 expressions de la création dès 2 numéros avec une équipe initiale de 3 membres, et dès
+          // 5 numéros sans équipe ; la seule boucle déroulée sur 10 éléments, sans contrôle, l'épuise avec 3 membres.
+          // Validé par telephoneSchema côté client et API (limite connue, firebase/README.md).
           && liste(c.get('telephones', []), 10)
           && c.get('courriel', '').matches('(?s).{0,254}')
           && (!('adresse' in c) || adresseValide(c.adresse))
@@ -514,14 +535,45 @@ service cloud.firestore {
           && u.values().hasOnly(['faible', 'modere', 'eleve', 'critique']);
       }
 
-      // Résumé du consentement porté par la fiche.
+      // Résumé du consentement porté par la fiche. `pieceId` (N-09) : identifiant du document
+      // dossiers/{id}/consentements/{pieceId} sur lequel repose le résumé (≤ 128, sans « / »).
       function consentementResumeValide(c) {
         return c is map
-          && c.keys().hasOnly(['statut', 'partageEquipe', 'partagePartenaires', 'expireLe'])
+          && c.keys().hasOnly(['statut', 'partageEquipe', 'partagePartenaires', 'expireLe', 'pieceId'])
           && c.get('statut', null) in ['absent', 'valide', 'retire', 'expire']
           && c.get('partageEquipe', null) is bool
           && c.get('partagePartenaires', null) is bool
-          && dateCivileOpt(c, 'expireLe');
+          && dateCivileOpt(c, 'expireLe')
+          && c.get('pieceId', 'x').matches('[^/]{1,128}');
+      }
+
+      // N-09 : un résumé ÉCRIT avec le statut `valide` doit reposer sur une pièce : `pieceId` présent, document
+      // consentements/{pieceId} existant après le lot (getAfter : pièce et résumé dans la même écriture), non
+      // révoqué, aux mêmes partages et à la même échéance (`expireLe` = `valideJusquau`). Appelée seulement quand
+      // `consentement` change : un résumé existant non modifié (données antérieures sans `pieceId`) n'est pas
+      // revalidé. Les statuts `absent`, `retire`, `expire` restent posables sans pièce. Un get() de plus.
+      function consentementAdosse(n) {
+        let c = n.get('consentement', {});
+        return c.get('statut', 'absent') != 'valide'
+          || pieceConsentementConforme(c,
+               getAfter(/databases/$(database)/documents/dossiers/$(dossierId)/consentements/$(c.pieceId)));
+      }
+
+      function pieceConsentementConforme(c, k) {
+        return k != null
+          && !('revocation' in k.data)
+          && k.data.partageEquipe == c.partageEquipe
+          && k.data.partagePartenaires == c.partagePartenaires
+          && k.data.get('valideJusquau', null) == c.get('expireLe', null);
+      }
+
+      // N-02 (validation sans fusion) : un pré-dossier lié à un compte du portail (`beneficiaireUid`) ne devient
+      // `actif` ou `en_attente` que si le courriel de ce compte (utilisateurs/{uid}.courriel) est celui de la fiche
+      // après l'écriture : l'intervenant qui valide la fiche valide aussi l'adresse du compte. Sinon, retirer d'abord
+      // l'accès au portail (API). Compte absent : get() rend null, l'évaluation échoue => refus. Un get() de plus.
+      function compteConcordant(a, n) {
+        return n.coordonnees.get('courriel', '')
+          == get(/databases/$(database)/documents/utilisateurs/$(a.beneficiaireUid)).data.courriel;
       }
 
       // Structures imbriquées (S-16) : validées à la création et, en mise à jour, seulement si modifiées
@@ -577,6 +629,7 @@ service cloud.firestore {
       // (écrite par arrayUnion / arrayRemove côté client), jamais comme le remplacement d'un tableau périmé :
       // - au plus UN ajout par lot, d'un membre habilité ;
       // - le nouveau référent est un membre habilité ; quand le référent change, le seul ajout possible est lui ;
+      // - au plus UN retrait par lot (S-02 : pas de purge de l'équipe en une écriture) ;
       // - ajout et retrait simultanés : uniquement le remplacement du référent (gagne le nouveau, perd l'ancien).
       // Un tableau recalculé hors ligne qui réintroduirait une personne retirée entre-temps produit un ajout
       // supplémentaire (ou un ajout + retrait) et est refusé.
@@ -585,6 +638,7 @@ service cloud.firestore {
         let retraits = a.equipeIds.removeAll(n.equipeIds);
         let refChange = n.referentId != a.referentId;
         return ajouts.size() <= 1
+          && retraits.size() <= 1
           && (ajouts.size() == 0 || membreHabilite(ajouts[0]))
           && (!refChange || n.referentId == null || membreHabilite(n.referentId))
           && (!refChange || ajouts.size() == 0 || ajouts[0] == n.referentId)
@@ -712,6 +766,9 @@ service cloud.firestore {
           && auditMaj(a, n)
           && dossierCoherent(n)
           && structuresValides(n, a, ch)
+          && (!ch.hasAny(['consentement']) || consentementAdosse(n))
+          && (!(a.statut == 'pre_dossier' && n.statut in ['actif', 'en_attente'] && a.beneficiaireUid is string)
+              || compteConcordant(a, n))
           && (!ch.hasAny(['equipeIds', 'referentId']) || equipeModifiee(a, n))
           && (ouvert(a)
               ? ((!ch.hasAny(champsIdentite()) || peutFiche)
@@ -797,10 +854,17 @@ service cloud.firestore {
             && n.revocation.date == request.time
             && texteOpt(n.revocation, 'motif', 2000);
         }
+        // N-09 : après le lot, le résumé du dossier ne doit pas rester « valide » en citant la pièce révoquée
+        // (le résumé, s'il est réécrit dans le même lot, est contrôlé par la règle du dossier).
+        function resumeNonAdosse(c) {
+          return c.get('statut', 'absent') != 'valide' || c.get('pieceId', null) != id;
+        }
         allow read: if lireBase(profil(), parent());
         allow create: if redacteurFiche(profil(), parent()) && ouvert(parent()) && valide(request.resource.data);
         // La révocation reste possible sur un dossier clos ou archivé (retrait du consentement, Q-20).
-        allow update: if redacteurFiche(profil(), parent()) && revocationValide(resource.data, request.resource.data);
+        allow update: if redacteurFiche(profil(), parent()) && revocationValide(resource.data, request.resource.data)
+          && resumeNonAdosse(getAfter(/databases/$(database)/documents/dossiers/$(dossierId)).data
+               .get('consentement', {}));
         allow delete: if false;
       }
 
@@ -846,9 +910,13 @@ service cloud.firestore {
       // Copie EXACTE de la clôture portée par le dossier avant le lot (get) ; le dossier est rouvert par ce même
       // lot (getAfter : statut `actif`, plus de clôture). Pilotes seulement ; lecture : droits « sensible ».
       // Ni modification ni suppression.
+      // N-16 : identifiant automatique du SDK imposé (20 caractères alphanumériques, `addDoc`/`doc()`), aucun
+      // identifiant choisi. L'archivage n'est PAS imposé à la réouverture : il faudrait un identifiant déterministe
+      // (dérivé de `cloture.date`) que la règle du dossier vérifierait par existsAfter — changement web à venir.
       match /clotures/{id} {
         function creation(p, d, apres, n) {
-          return pilote(p, d)
+          return id.matches('[A-Za-z0-9]{20}')
+            && pilote(p, d)
             && d.statut in ['clos', 'archive'] && d.cloture is map
             && apres.statut == 'actif' && !('cloture' in apres)
             && n.keys().hasOnly(['date', 'motif', 'bilan', 'par', 'rouvertLe', 'rouvertPar'])
@@ -964,11 +1032,12 @@ service cloud.firestore {
           return superadmin(p)
             || adminNiv(p, 'notes', 3)
             || (r.confidentialite == 'equipe' && (adminNiv(p, 'notes', 1) || intervenantEquipe(p, d)))
-            // Membre du cercle (S-08) : intervenant de l'équipe ACTUELLE du dossier (ou auteur de la note),
-            // ou admin habilité aux notes ; jamais accueil ni bénévole. Sortir de l'équipe révoque l'accès.
+            // Membre du cercle (S-08) : intervenant de l'équipe ACTUELLE du dossier, ou admin habilité aux notes ;
+            // jamais accueil ni bénévole. Sortir de l'équipe révoque l'accès, y compris à ses propres notes
+            // (l'auteur n'a plus d'exception : aucune lecture de plus, `d` est déjà lu ; la requête de liste 2
+            // reste évaluable, la condition ne dépend plus du document).
             || (r.confidentialite == 'confidentielle' && p.uid in r.cercle
-                && ((intervenant(p) && (p.uid in d.equipeIds || r.auteurId == p.uid))
-                    || adminNiv(p, 'notes', 1)));
+                && ((intervenant(p) && p.uid in d.equipeIds) || adminNiv(p, 'notes', 1)));
         }
         function valide(n) {
           return cles(n, ['auteurId', 'auteurNom', 'date', 'dureeMin', 'modalite', 'thematiques', 'contenu',
@@ -1067,7 +1136,8 @@ service cloud.firestore {
             && liste(n.instantane.get('objectifs', []), 200)
             && liste(n.instantane.get('etapes', []), 1000)
             && n.par == request.auth.uid
-            && texte(n.parNom, 200);
+            // S-17 : « prénom nom » du profil de l'appelant (même contrainte que notes et messages).
+            && n.parNom == nomComplet();
         }
         function lecture(p, d) {
           return superadmin(p) || adminNiv(p, 'plans', 1) || intervenantEquipe(p, d);
@@ -1199,7 +1269,7 @@ service cloud.firestore {
           && texteOpt(n, 'dossierNumero', 40) && texteOpt(n, 'beneficiaireNom', 200)
           && listeOpt(n, 'participantsDossierIds', 100)
           && liste(n.intervenantIds, 50)
-          && n.lieu is map
+          && lieuValide(n.lieu)
           && n.statut in ['planifie', 'confirme', 'realise', 'manque', 'annule']
           && n.visiblePortail is bool
           && texteOpt(n, 'notesLogistiques', 2000);
@@ -1233,12 +1303,24 @@ service cloud.firestore {
           && n.debut is timestamp && n.fin is timestamp && n.fin > n.debut
           && texteRequis(n.intervenantId, 128) && texte(n.intervenantNom, 200)
           && n.categorie in ['accueil', 'evaluation', 'suivi']
-          && n.lieu is map
+          && lieuValide(n.lieu)
           && n.statut in ['libre', 'annule'];
+      }
+      // N-12 : le bénéficiaire ne lit les créneaux libres que si son compte est lié à un dossier `actif` ou
+      // `pre_dossier` (premier rendez-vous dès la pré-demande, cahier des charges §3.6) dont il est titulaire
+      // (un get() à chemin fixe : la requête de liste `statut == 'libre'` reste évaluable). Compte sans dossier,
+      // dossier en attente, clos, archivé ou refusé : refus. L'API exige en plus un courriel vérifié pour réserver
+      // depuis un pré-dossier.
+      function dossierActifDe(p) {
+        return p.dossierId is string
+          && dossierActifTitulaire(p, get(/databases/$(database)/documents/dossiers/$(p.dossierId)).data);
+      }
+      function dossierActifTitulaire(p, d) {
+        return d.statut in ['actif', 'pre_dossier'] && d.beneficiaireUid == p.uid;
       }
       function lecture(p, r) {
         return estPersonnelMetier(p)
-          || (beneficiaire(p) && r.statut == 'libre' && moduleActif('priseRdv'));
+          || (beneficiaire(p) && r.statut == 'libre' && moduleActif('priseRdv') && dossierActifDe(p));
       }
       allow read: if lecture(profil(), resource.data);
       allow create: if estPersonnelMetier(profil()) && valide(request.resource.data)

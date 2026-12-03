@@ -31,6 +31,7 @@ Avant tout déploiement : `npm run test:regles` au vert. Les index en trop sur l
 ## Ce que les règles garantissent
 
 - Refus par défaut ; aucune requête `collectionGroup` client ; `courriels`, `limites`, `systeme`, `mfaAide`, `interne/*` (écriture), `utilisateurs`, `equipe`, `config`, `statistiques` : aucune écriture client (`limites`, `systeme` : aucun accès).
+- Aucune lecture anonyme, `config/*` compris (N-07) : la configuration des pages non connectées est servie par l'API (`GET /api/public/config`).
 - Sessions révoquées (S-10) : `utilisateurs/{uid}.jetonsValidesApres` (posé par l'API) invalide tout jeton dont `auth_time` est antérieur.
 - Tout accès du personnel exige : connecté, `utilisateurs/{uid}.actif == true`, claim `role` == rôle du document, 2FA TOTP (sauf `mfaObligatoire == false` ; config absente ⇒ 2FA exigé). Le bénéficiaire : connecté, actif, claim concordant.
 - Désactivation d'un compte, changement de permissions, de `partageEquipeBase` ou d'un module du portail : effet **immédiat** (lus à chaque requête).
@@ -40,18 +41,21 @@ Avant tout déploiement : `npm run test:regles` au vert. Les index en trop sur l
 
 ### Interprétations plus strictes que `peut()` (packages/shared)
 
-1. **Notes confidentielles** (S-08) : un membre du cercle ne lit que s'il est intervenant de l'équipe actuelle (ou auteur) ou admin `notes ≥ 1` ; hors cercle : superadmin, admin `notes == 3`.
+1. **Notes confidentielles** (S-08) : un membre du cercle ne lit que s'il est intervenant de l'équipe actuelle ou admin `notes ≥ 1` ; l'auteur retiré de l'équipe perd l'accès à ses propres notes (`peut()` garde encore l'exception d'auteur : à aligner) ; hors cercle : superadmin, admin `notes == 3`.
 2. **Tâches** : un admin `assignations == 1` ne voit que les tâches de ses pôles ou qu'il a créées (`peut()` : toutes) ; il crée avec un `pole` obligatoire et sans `dossierId`.
 3. **Notes** : l'auteur ne modifie sa note dans les 24 h que s'il est **toujours** habilité à écrire (p. ex. toujours dans l'équipe).
 4. **Rendez-vous** : lecture complète réservée à superadmin, accueil, admin `dossiers ≥ 1`, intervenant si `partageEquipeBase` (S-07) ; sinon ses rendez-vous ou ceux de son équipe. Le bénéficiaire ne lit que ceux où `visiblePortail == true` (en plus de `beneficiaireUid == uid`) ; `beneficiaireUid` doit être le titulaire du `dossierId` lié, dossier lisible et ouvert (S-25).
 5. **Dossier, création** : équipe initiale bornée selon le créateur (intervenant : lui seul ; accueil : le référent ; admin `dossiers == 1` : personne), au plus 3 membres, tous du personnel habilité actif (S-02) ; consentement initial `absent`.
-   **Équipe** (Q-08) : modifiée par opérations élémentaires (un ajout par écriture) ; un tableau périmé est refusé. **Dossier fermé** (Q-20) : lecture seule hors réouverture, archivage et conservation ; la clôture effacée est conservée dans `clotures` (Q-04).
+   **Équipe** (Q-08, S-02) : modifiée par opérations élémentaires (un ajout et un retrait par écriture) ; un tableau périmé est refusé. **Dossier fermé** (Q-20) : lecture seule hors réouverture, archivage et conservation ; la clôture effacée est conservée dans `clotures` (Q-04), sous un identifiant automatique du SDK (N-16).
+   **Consentement** (N-09) : un résumé écrit `valide` cite une pièce `consentements/{pieceId}` existante après le lot, non révoquée, aux mêmes partages et échéance ; la pièce citée ne peut pas être révoquée sans réécrire le résumé dans le même lot.
+   **Pré-dossier lié à un compte** (N-02, sans fusion) : passage à `actif`/`en_attente` seulement si `coordonnees.courriel` == `utilisateurs/{beneficiaireUid}.courriel`.
 6. **Accueil** : ne modifie pas `domaines` (le résumé `consentement` lui est ouvert, forme validée) ; ses changements d'équipe se limitent au remplacement du référent.
 7. **Évaluations** : une évaluation validée (`valide`) est figée ; `planRevisions` jamais lisibles par le bénéficiaire.
 8. **Documents** : `sensibilite` doit être dérivée de `categorie` ; aucune suppression client (API).
-9. **Créneaux** : statut `reserve` et `rendezVousId` réservés à l'API, sauf libération d'un créneau dont le rendez-vous est annulé dans le même lot (Q-21).
+9. **Créneaux** : statut `reserve` et `rendezVousId` réservés à l'API, sauf libération d'un créneau dont le rendez-vous est annulé dans le même lot (Q-21). Le bénéficiaire ne lit les créneaux libres que titulaire d'un dossier `actif` ou `pre_dossier` (N-12 ; la réservation depuis un pré-dossier exige en plus, côté API, un courriel vérifié). `lieu` fermé sur les créneaux et rendez-vous (S-16).
 10. **Notifications** : `emetteurId == uid` obligatoire ; type `systeme` réservé à l'API ; liens internes stricts ; destinataire lié à l'émetteur selon le type (S-06) ; bénévole exclu ; le bénéficiaire ne crée que des notifications `message` courtes vers l'équipe de son dossier (module `messagerie`).
-11. **Configuration absente** (Q-25) : `config/securite` absent ⇒ `DEFAUT_CONFIG_SECURITE` (`mfaObligatoire` et `partageEquipeBase` vrais) ; `config/portail` absent ⇒ modules **inactifs** (même convention que l'API ; `DEFAUT_CONFIG_PORTAIL` est la valeur d'amorçage). Le client doit appliquer les mêmes défauts.
+11. **Audit** : le bénéficiaire sans dossier lié (compte auto-inscrit) ne crée aucune entrée (N-07). **Révisions du plan** : `parNom` = nom du profil (S-17).
+12. **Configuration absente** (Q-25) : `config/securite` absent ⇒ `DEFAUT_CONFIG_SECURITE` (`mfaObligatoire` et `partageEquipeBase` vrais) ; `config/portail` absent ⇒ modules **inactifs** (même convention que l'API ; `DEFAUT_CONFIG_PORTAIL` est la valeur d'amorçage). Le client doit appliquer les mêmes défauts.
 
 ## Ce qui relève de l'API (compte de service, hors règles)
 
@@ -65,7 +69,11 @@ réservations (`creneaux`, `rendezVous` du bénéficiaire) ; rappels ; statistiq
 - La journalisation des **consultations** côté client est « au mieux » : les règles ne peuvent pas forcer l'écriture d'une entrée d'audit.
 - Le contenu textuel (notes, consignes de tâches, titres de notifications) n'est pas analysé : un membre du personnel peut y écrire une donnée sensible.
 - Les uid placés dans `cercle` et `assigneIds` ne sont pas vérifiés (rôle, existence) faute de budget `get()` (`equipeIds`, `referentId`, `destinataireId` le sont).
-- Budget de 1 000 expressions par requête : équipe initiale plafonnée à 3 membres ; le contenu de chaque carte `coordonnees.telephones` n'est pas validé (seul leur nombre, ≤ 10).
-- Le résumé `consentement` du dossier n'est contraint (à `absent`) qu'à la création ; ensuite sa forme est validée mais pas sa cohérence avec `consentements`.
+- Budget de 1 000 expressions par requête : équipe initiale plafonnée à 3 membres ; le contenu de chaque carte `coordonnees.telephones` n'est pas validé (seul leur nombre, ≤ 10). Remesuré au contre-audit (S-16) : une validation par carte épuise le budget de la création dès 2 numéros avec 3 membres (5 numéros sans équipe).
+- Le résumé `consentement` n'est adossé à une pièce que lorsqu'il est écrit `valide` (N-09) : un résumé `valide` antérieur, sans `pieceId`, reste tel quel tant qu'il n'est pas réécrit ; l'API (pré-demande, fusion) doit écrire `pieceId`. Que `expireLe` soit dépassé n'est pas vérifié (le statut `expire` est posé par le client ou l'API).
+- Clôtures archivées (N-16) : l'identifiant est imposé (automatique), mais la présence de la copie dans le lot de réouverture ne l'est pas, ni l'unicité d'une copie par clôture. Il faudrait un identifiant déterministe dérivé de `cloture.date` (p. ex. `String(cloture.date.toMillis())`) écrit par le web, que la règle du dossier exigerait par `existsAfter` à la réouverture.
+- Notifications `tache` (S-06) : le destinataire doit être un membre actif du personnel, mais rien ne prouve qu'il est assigné à une tâche de l'émetteur (la notification ne référence pas la tâche ; titre et corps libres). Il faudrait un champ `tacheId` (ou un lien `/taches/?id=…`) vérifié par `getAfter(taches/{id})` : assigné = destinataire, tâche créée dans le lot par l'émetteur.
+- Accueil : peut remplacer le référent de tout dossier ouvert, pas seulement d'un pré-dossier — conforme à la matrice (`dossier.piloter`, contexte `referent`, et `docs/ARCHITECTURE.md` §3.2).
+- Validation d'un pré-dossier (N-02) : l'égalité des courriels prouve que la fiche validée désigne l'adresse du compte, pas que la personne présente contrôle ce compte (voir N-01/N-02 côté API).
 - Audit : dans son périmètre, un client peut omettre une entrée ou en créer une fausse ; les actions sensibles doivent être journalisées par l'API.
 - Un `serverTimestamp()` écrit hors ligne prend l'heure de synchronisation : la fenêtre de 24 h des notes court jusqu'à la synchronisation.

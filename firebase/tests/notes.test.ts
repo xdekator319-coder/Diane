@@ -110,9 +110,26 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}/notes', () => {
           ),
         ),
       );
-      // Auteur retiré de l'équipe : il relit encore sa propre note confidentielle.
+      // Avant son retrait, l'auteur lit sa note et la requête de liste 2 (REQUETES.md) aboutit.
+      const requete2 = (a: CleActeur) =>
+        getDocs(
+          query(
+            collection(bd(t.env, a), N),
+            where('confidentialite', '==', 'confidentielle'),
+            where('cercle', 'array-contains', ACTEURS[a].uid),
+          ),
+        );
+      await ok(getDoc(doc(bd(t.env, 'intervenant'), `${N}/confHors`)));
+      await ok(requete2('intervenant'));
+      // S-08 : auteur retiré de l'équipe : il ne relit plus sa propre note confidentielle (lecture unitaire ou liste).
       await sansRegles(t.env, (db) =>
         updateDoc(doc(db, 'dossiers/D1'), { equipeIds: ['interv-equipe2'], referentId: 'interv-equipe2' }),
+      );
+      await ko(getDoc(doc(bd(t.env, 'intervenant'), `${N}/confHors`)));
+      await ko(requete2('intervenant'));
+      // Réintégré dans l'équipe : l'accès revient.
+      await sansRegles(t.env, (db) =>
+        updateDoc(doc(db, 'dossiers/D1'), { equipeIds: ['interv-equipe2', 'interv-equipe'] }),
       );
       await ok(getDoc(doc(bd(t.env, 'intervenant'), `${N}/confHors`)));
     });

@@ -149,7 +149,7 @@ describe('GET /api/ari/statut', () => {
       ...DEFAUT_CONFIG_ARI,
       actif: false,
       fournisseur: 'gemini',
-      fournisseurExterneAccepte: true,
+      acceptationExterne: { fournisseur: 'gemini', le: new Date(), par: 'sa1' },
     });
     const r = await statut('sa1');
     expect(r.json).toMatchObject({
@@ -360,7 +360,11 @@ describe('POST /api/ari/conversation — flux et garde-fous', () => {
   });
 
   it('repli : fournisseur configuré sans clé → workers-ai', async () => {
-    configAri({ fournisseur: 'anthropic', modele: 'claude-sonnet-5-5', fournisseurExterneAccepte: true });
+    configAri({
+      fournisseur: 'anthropic',
+      modele: 'claude-sonnet-5-5',
+      acceptationExterne: { fournisseur: 'anthropic', le: new Date(), par: 'sa1' },
+    });
     await converser('int1', corpsIntervenant());
     expect(recues[0]).toMatchObject({ id: 'workers-ai', modele: undefined });
     env = await sim.env({ ANTHROPIC_API_KEY: 'cle-fictive' });
@@ -373,6 +377,18 @@ describe('POST /api/ari/conversation — flux et garde-fous', () => {
     env = await sim.env({ ANTHROPIC_API_KEY: 'cle-fictive' });
     await converser('int1', corpsIntervenant());
     expect(recues[0]).toMatchObject({ id: 'workers-ai' });
+  });
+
+  it('N-14 : ancien booléen ou acceptation d’un autre fournisseur → workers-ai', async () => {
+    env = await sim.env({ ANTHROPIC_API_KEY: 'cle-fictive', GEMINI_API_KEY: 'cle-fictive-2' });
+    configAri({ fournisseur: 'anthropic', fournisseurExterneAccepte: true });
+    await converser('int1', corpsIntervenant());
+    configAri({
+      fournisseur: 'anthropic',
+      acceptationExterne: { fournisseur: 'gemini', le: new Date(), par: 'sa1' },
+    });
+    await converser('int1', corpsIntervenant());
+    expect(recues.map((r) => r.id)).toEqual(['workers-ai', 'workers-ai']);
   });
 
   it('erreur du fournisseur → événement neutre, sans détail', async () => {
@@ -390,6 +406,9 @@ describe('POST /api/ari/conversation — flux et garde-fous', () => {
 
   it('audit : chaque appel journalisé (audience, fonction, fournisseur, tailles, dossier) sans contenu', async () => {
     configAri();
+    // Le dossier du contexte est lisible par l'appelant (règles simulées).
+    sim.regleLecture = (uid, chemin) => uid === 'int1' && chemin === 'dossiers/d-fictif';
+    sim.poser('dossiers/d-fictif', { numero: 'D-FICTIF', statut: 'actif', equipeIds: ['int1'] });
     const secret = 'Phrase-témoin-confidentielle';
     await converser(
       'int1',
@@ -408,6 +427,17 @@ describe('POST /api/ari/conversation — flux et garde-fous', () => {
     expect(e.details).toMatch(/caracteres=\d+;contexte=\d+/);
     expect(JSON.stringify(entrees)).not.toContain(secret);
     expect(JSON.stringify(entrees)).not.toContain('Phrase');
+  });
+
+  it('N-16 : dossier illisible par l’appelant (ou identifiant non sûr) → absent de l’entrée d’audit', async () => {
+    configAri();
+    sim.regleLecture = () => false;
+    sim.poser('dossiers/d-tiers', { numero: 'D-TIERS', statut: 'actif', equipeIds: ['int9'] });
+    await converser('int1', corpsIntervenant('Question', { dossierId: 'd-tiers' }));
+    await converser('int1', corpsIntervenant('Question', { dossierId: 'a/b' }));
+    const entrees = sim.collection('audit').map((c) => sim.lire(c)!);
+    expect(entrees).toHaveLength(2);
+    for (const e of entrees) expect((e.cible as Record<string, unknown>).dossierId).toBeUndefined();
   });
 
   it('aucune conversation stockée côté serveur', async () => {

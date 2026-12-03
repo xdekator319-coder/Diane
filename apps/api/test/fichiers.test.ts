@@ -1,8 +1,19 @@
-import { cleR2Fichier, DEFAUT_CONFIG_PORTAIL, TAILLE_MAX_FICHIER } from '@diane/shared';
+import {
+  cleR2Fichier,
+  DEFAUT_CONFIG_PORTAIL,
+  PLAFOND_FICHIERS_JOUR_DOSSIER,
+  PLAFOND_FICHIERS_JOUR_PRE_DOSSIER,
+  PLAFOND_OCTETS_JOUR_DOSSIER,
+  PLAFOND_OCTETS_JOUR_PRE_DOSSIER,
+  plafondsDepotFichiers,
+  STATUTS_DOSSIER_SANS_DEPOT,
+  TAILLE_MAX_FICHIER,
+} from '@diane/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { Env } from '../src/env';
 import { app } from '../src/app';
+import { cheminCompteurDepots } from '../src/routes/fichiers';
 import { jetonId, Simulateur } from './simulateur';
 
 let sim: Simulateur;
@@ -219,5 +230,74 @@ describe('S-19 : objet R2 écrit seulement après validation des métadonnées',
     sim.r2.put = put;
     expect((await televerser('int1', PDF, 'application/pdf')).status).toBe(200);
     expect(sim.r2.objets.has(cleR2Fichier('d1', 'doc1'))).toBe(true);
+  });
+});
+
+describe('N-11 : dossier fermé et plafonds quotidiens de dépôt', () => {
+  const compteur = () => cheminCompteurDepots('d1', Math.floor(Date.now() / 86_400_000));
+
+  it('dossier clos, refusé ou archivé → 409, rien n’est stocké', async () => {
+    for (const statut of STATUTS_DOSSIER_SANS_DEPOT) {
+      sim.poser('dossiers/d1', { ...sim.lire('dossiers/d1')!, statut });
+      const r = await televerser('int1', PDF, 'application/pdf');
+      expect(r.status).toBe(409);
+    }
+    expect(sim.r2.objets.size).toBe(0);
+    expect(sim.lire('dossiers/d1/documents/doc1')?.fichier).toBeUndefined();
+  });
+
+  it('dépôt accepté : compteur du jour incrémenté dans le même commit', async () => {
+    expect((await televerser('int1', PDF, 'application/pdf')).status).toBe(200);
+    expect(sim.lire(compteur())).toMatchObject({ fichiers: 1, octets: PDF.byteLength });
+    expect(sim.lire(compteur())?.expireLe).toBeDefined();
+    expect((await televerser('int1', PDF, 'application/pdf')).status).toBe(200);
+    expect(sim.lire(compteur())).toMatchObject({ fichiers: 2, octets: 2 * PDF.byteLength });
+  });
+
+  it('nombre de fichiers du jour atteint → 429 quota_depasse, rien n’est stocké', async () => {
+    sim.poser(compteur(), { fichiers: PLAFOND_FICHIERS_JOUR_DOSSIER, octets: 0 });
+    const r = await televerser('int1', PDF, 'application/pdf');
+    expect(r.status).toBe(429);
+    expect(await codeErreur(r)).toBe('quota_depasse');
+    expect(sim.r2.objets.size).toBe(0);
+  });
+
+  it('volume du jour dépassé → 429, rien n’est stocké', async () => {
+    sim.poser(compteur(), { fichiers: 1, octets: PLAFOND_OCTETS_JOUR_DOSSIER - 10 });
+    const r = await televerser('int1', PDF, 'application/pdf');
+    expect(r.status).toBe(429);
+    expect(sim.r2.objets.size).toBe(0);
+  });
+
+  it('plafond plus strict pour la personne accompagnée sur un pré-dossier', async () => {
+    expect(plafondsDepotFichiers({ parBeneficiaire: true, statutDossier: 'pre_dossier' })).toEqual({
+      fichiers: PLAFOND_FICHIERS_JOUR_PRE_DOSSIER,
+      octets: PLAFOND_OCTETS_JOUR_PRE_DOSSIER,
+    });
+    expect(plafondsDepotFichiers({ parBeneficiaire: false, statutDossier: 'pre_dossier' }).fichiers).toBe(
+      PLAFOND_FICHIERS_JOUR_DOSSIER,
+    );
+    sim.utilisateur('ben1', { role: 'beneficiaire', dossierId: 'd1' });
+    sim.poser('config/portail', { modules: DEFAUT_CONFIG_PORTAIL.modules });
+    sim.poser('dossiers/d1', {
+      ...sim.lire('dossiers/d1')!,
+      statut: 'pre_dossier',
+      canal: 'portail',
+      beneficiaireUid: 'ben1',
+    });
+    sim.poser('dossiers/d1/documents/doc1', {
+      nom: 'Bail',
+      sensibilite: 'administratif',
+      visiblePortail: true,
+      origine: 'portail',
+      statut: 'demande',
+    });
+    sim.regleLecture = (uid, chemin) =>
+      chemin.startsWith('dossiers/d1/') && (uid === 'int1' || uid === 'ben1');
+    sim.poser(compteur(), { fichiers: PLAFOND_FICHIERS_JOUR_PRE_DOSSIER, octets: 0 });
+    const r = await televerser('ben1', PDF, 'application/pdf');
+    expect(r.status).toBe(429);
+    // L'équipe, elle, dispose du plafond ordinaire.
+    expect((await televerser('int1', PDF, 'application/pdf')).status).toBe(200);
   });
 });

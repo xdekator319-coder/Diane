@@ -51,9 +51,36 @@ export async function empreinte(env: Env, valeur: string): Promise<string> {
   return hex(await crypto.subtle.sign('HMAC', cle, new TextEncoder().encode(valeur))).slice(0, 40);
 }
 
-/** IP du client (en-tête posé par Cloudflare), ou « inconnue ». */
+/**
+ * Identifiant de limitation d'une adresse IP (N-07) : une adresse IPv4 telle quelle ; une adresse IPv6
+ * ramenée à son préfixe /64 (un abonné dispose en général d'un /64 entier : faire tourner les adresses à
+ * l'intérieur ne contourne plus la limite). Toute valeur non reconnue est renvoyée telle quelle.
+ */
+export function prefixeIp(ip: string): string {
+  const brut = ip.trim().toLowerCase();
+  if (!brut.includes(':')) return brut;
+  // Suffixe IPv4 éventuel (« ::ffff:192.0.2.1 ») : adresse IPv4 mappée.
+  const v4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(brut);
+  if (v4) return v4[1]!;
+  const sansZone = brut.split('%')[0]!;
+  const parties = sansZone.split('::');
+  if (parties.length > 2) return brut;
+  const tete = parties[0] ? parties[0].split(':') : [];
+  const queue = parties.length === 2 && parties[1] ? parties[1].split(':') : [];
+  const manquants = 8 - tete.length - queue.length;
+  if (parties.length === 1 ? manquants !== 0 : manquants < 1) return brut;
+  const groupes = [...tete, ...Array<string>(manquants).fill('0'), ...queue];
+  if (groupes.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return brut;
+  return `${groupes
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`;
+}
+
+/** IP du client (en-tête posé par Cloudflare), IPv6 regroupée par /64, ou « inconnue ». */
 export function ipClient(c: Context<AppEnv>): string {
-  return c.req.header('cf-connecting-ip') ?? 'inconnue';
+  const ip = c.req.header('cf-connecting-ip');
+  return ip ? prefixeIp(ip) : 'inconnue';
 }
 
 export interface RegleLimite {
@@ -163,4 +190,6 @@ export const LIMITES = {
   lienMotDePasseUid: { portee: 'lien-mdp-uid', limite: 30, fenetreS: 3600 },
   statistiquesUid: { portee: 'stats-uid', limite: 6, fenetreS: 3600 },
   ariUid: { portee: 'ari-uid', limite: 30, fenetreS: 60 },
+  /** Ouvertures de session journalisées par compte (N-07 : deux écritures par appel). */
+  connexionUid: { portee: 'connexion-uid', limite: 10, fenetreS: 600 },
 } as const satisfies Record<string, RegleLimite>;

@@ -64,9 +64,12 @@ export function lectureNotes(
   return {
     libre: false,
     equipe: peut('note.lire', { dossier, note: { confidentialite: 'equipe', cercle: [], auteurId: '' } }),
+    // S-08 : membre du cercle, SANS exception d'auteur (l'auteur sorti de l'équipe perd l'accès à ses
+    // propres notes confidentielles) : la requête n'est lancée que si elle est permise à tout membre du
+    // cercle ; pour un intervenant hors équipe, elle serait refusée en bloc.
     confidentielles: peut('note.lire', {
       dossier,
-      note: { confidentialite: 'confidentielle', cercle: [uid], auteurId: uid },
+      note: { confidentialite: 'confidentielle', cercle: [uid], auteurId: '' },
     }),
   };
 }

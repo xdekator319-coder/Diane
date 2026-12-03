@@ -33,6 +33,7 @@ import {
   corpsPortailBascule,
   corpsPortailComplet,
   EFFETS_MODULE_PORTAIL,
+  moduleBasculable,
   portailEffectif,
 } from '../logique/configuration';
 
@@ -46,6 +47,7 @@ function PanneauPortail({ complet }: { complet: boolean }) {
   const base = useId();
 
   const basculer = async (module: ModulePortail, actif: boolean) => {
+    if (!moduleBasculable(module, complet)) return;
     if (basculeSensible(module, actif)) {
       const domaines = config.modules.autoInscription.domaines;
       const quota = config.modules.autoInscription.quotaMensuel;
@@ -106,8 +108,9 @@ function PanneauPortail({ complet }: { complet: boolean }) {
           <Alert>
             <LockIcon aria-hidden />
             <AlertDescription>
-              Vous pouvez activer ou désactiver les modules (délégation du basculement). Les réglages de
-              l’auto-inscription sont réservés au super administrateur.
+              Vous pouvez activer ou désactiver les modules (délégation du basculement). L’auto-inscription
+              (son activation comme ses réglages) est réservée au super administrateur : elle permet à toute
+              personne de créer un compte et de déposer une demande en ligne.
             </AlertDescription>
           </Alert>
         )}
@@ -117,6 +120,8 @@ function PanneauPortail({ complet }: { complet: boolean }) {
           {MODULES_PORTAIL.map((m) => {
             const actif = config.modules[m].actif;
             const idSwitch = `${base}-${m}`;
+            // N-13 : bascule de l'auto-inscription réservée au super administrateur (lecture seule sinon).
+            const basculable = moduleBasculable(m, complet);
             return (
               <li key={m}>
                 <Card className="h-full">
@@ -127,13 +132,19 @@ function PanneauPortail({ complet }: { complet: boolean }) {
                     </CardTitle>
                     <CardDescription id={`${idSwitch}-effet`}>
                       {actif ? EFFETS_MODULE_PORTAIL[m].actif : EFFETS_MODULE_PORTAIL[m].inactif}
+                      {!basculable && (
+                        <span className="mt-1 flex items-center gap-1.5">
+                          <LockIcon aria-hidden className="size-3.5" />
+                          Réservé au super administrateur : vous pouvez consulter cet état, pas le modifier.
+                        </span>
+                      )}
                     </CardDescription>
                   </CardHeader>
                   <CardFooter className="mt-auto flex items-center gap-3">
                     <Switch
                       id={idSwitch}
                       checked={actif}
-                      disabled={enCours !== null}
+                      disabled={enCours !== null || !basculable}
                       aria-describedby={`${idSwitch}-effet`}
                       onCheckedChange={(v) => void basculer(m, v)}
                     />

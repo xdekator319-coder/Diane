@@ -142,6 +142,7 @@ export function SuitePreDemande({
             <ReservationCreneaux
               referentId={null}
               categories={['accueil', 'evaluation']}
+              rappelCourrielAilleurs
               onReserve={() => changerEtapeSuite(uid, 'terminee', true)}
             />
             <Button

@@ -4,7 +4,7 @@ import { reponsePreDemandeSchema, type ConfigOrganisme, type Domaine } from '@di
 import { ArrowLeftIcon, ArrowRightIcon, SendIcon } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { AccesRefuse, Chargement, EnTetePage } from '@/components/commun';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -26,6 +26,7 @@ import {
   type MiseAJour,
 } from '../composants/preDemande/EtapesPreDemande';
 import { Recapitulatif } from '../composants/preDemande/Recapitulatif';
+import { useCourrielConfirme, VerificationCourriel } from '../composants/VerificationCourriel';
 import { usePortail } from '../hooks';
 import { messageErreurPortail } from '../logique/erreurs';
 import { demarrerSuite, garderBrouillon, lireBrouillon, oublierBrouillon } from '../logique/memoire';
@@ -122,6 +123,9 @@ function Assistant({
   const [refus, setRefus] = useState<{ message: string; contacter: boolean } | null>(null);
   const titre = useRef<HTMLHeadingElement>(null);
   const premierAffichage = useRef(true);
+  // N-03 : l'API n'accepte une demande qu'avec une adresse courriel confirmée.
+  const courrielConfirme = useCourrielConfirme();
+  const idAttenteCourriel = useId();
 
   const etapes = useMemo(() => etapesActives(depotPieces), [depotPieces]);
   const i = Math.min(index, etapes.length - 1);
@@ -164,6 +168,7 @@ function Assistant({
   };
 
   const envoyer = async () => {
+    if (!courrielConfirme) return;
     setRefus(null);
     const proposes = {
       ...b,
@@ -257,6 +262,7 @@ function Assistant({
           <p className="text-base text-muted-foreground">{etape.description}</p>
         </div>
 
+        <VerificationCourriel message="Vous devrez confirmer votre adresse avant d’envoyer votre demande. Vos réponses restent sur cet écran pendant ce temps." />
         <ResumeErreurs erreurs={erreurs} />
         {refus && (
           <Alert variant="destructive" role="alert">
@@ -296,7 +302,12 @@ function Assistant({
             ) : (
               <span />
             )}
-            <Button type="submit" className="h-12 text-base" disabled={envoi}>
+            <Button
+              type="submit"
+              className="h-12 text-base"
+              disabled={envoi || (derniere && !courrielConfirme)}
+              aria-describedby={derniere && !courrielConfirme ? idAttenteCourriel : undefined}
+            >
               {derniere ? (
                 <>
                   {envoi ? <Spinner aria-hidden /> : <SendIcon aria-hidden />}
@@ -310,6 +321,12 @@ function Assistant({
               )}
             </Button>
           </div>
+          {derniere && !courrielConfirme && (
+            <p id={idAttenteCourriel} className="text-base text-muted-foreground sm:text-right">
+              L’envoi sera possible dès que votre adresse courriel sera confirmée. Ouvrez le lien reçu par
+              courriel, puis revenez sur cette page. Vous pouvez redemander ce courriel ci-dessus.
+            </p>
+          )}
         </form>
       </div>
     </>

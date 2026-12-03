@@ -1,7 +1,7 @@
 'use client';
 
 import { MailCheck } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -9,18 +9,48 @@ import { CHEMINS, envoyerVerificationCourriel, useAuth } from '@/lib/auth';
 
 const CLE_ENVOI = 'diane.verificationCourrielEnvoyee';
 
+// Comptes dont la confirmation a été constatée pendant la visite (après `reload()`). L'objet `User` de
+// Firebase est modifié sur place : sans ce signal partagé, les écrans qui attendent la confirmation
+// (pré-demande, réservation) ne se mettraient pas à jour.
+const confirmes = new Set<string>();
+const abonnes = new Set<() => void>();
+
+function signalerConfirmation(uid: string) {
+  confirmes.add(uid);
+  for (const f of abonnes) f();
+}
+
+function abonner(f: () => void) {
+  abonnes.add(f);
+  return () => {
+    abonnes.delete(f);
+  };
+}
+
+/** Vrai quand l'adresse courriel du compte connecté est confirmée (ou vient de l'être). */
+export function useCourrielConfirme(): boolean {
+  const { utilisateurFirebase } = useAuth();
+  const uid = utilisateurFirebase?.uid ?? null;
+  const signale = useSyncExternalStore(
+    abonner,
+    () => uid !== null && confirmes.has(uid),
+    () => false,
+  );
+  return !!utilisateurFirebase && (utilisateurFirebase.emailVerified || signale);
+}
+
 /**
  * Rappel de vérification de l'adresse courriel d'un compte du portail créé par auto-inscription.
  * Un courriel de confirmation est envoyé une fois par session de navigation ; la personne peut le redemander.
  * Tant que l'adresse n'est pas confirmée, le compte ne peut pas être rattaché à un dossier existant.
  */
-export function VerificationCourriel() {
+export function VerificationCourriel({ message }: { message?: ReactNode } = {}) {
   const { utilisateurFirebase } = useAuth();
   const [etat, definirEtat] = useState<'repos' | 'envoi' | 'envoye' | 'erreur'>('repos');
-  const [confirme, definirConfirme] = useState(false);
+  const confirme = useCourrielConfirme();
   const tente = useRef(false);
 
-  const aVerifier = !!utilisateurFirebase && !utilisateurFirebase.emailVerified && !confirme;
+  const aVerifier = !!utilisateurFirebase && !confirme;
 
   // Adresse confirmée : le jeton en cours peut encore porter l'ancien état (jusqu'à une heure). On le
   // renouvelle pour que l'API voie tout de suite la confirmation.
@@ -42,7 +72,7 @@ export function VerificationCourriel() {
         .then(async () => {
           if (!utilisateurFirebase.emailVerified) return;
           await utilisateurFirebase.getIdToken(true);
-          definirConfirme(true);
+          signalerConfirmation(utilisateurFirebase.uid);
         })
         .catch(() => undefined);
     };
@@ -90,6 +120,7 @@ export function VerificationCourriel() {
           Nous vous avons envoyé un courriel avec un lien de confirmation. Ouvrez-le pour protéger votre
           compte, puis revenez sur cette page.
         </p>
+        {message && <p className="mt-2">{message}</p>}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <Button type="button" variant="outline" disabled={etat === 'envoi'} onClick={() => void envoyer()}>
             Renvoyer le courriel

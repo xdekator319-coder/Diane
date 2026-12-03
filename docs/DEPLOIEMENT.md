@@ -262,7 +262,8 @@ notifications lues anciennes, selon la politique de conservation décidée (`VIE
 
 **Application**
 
-- [ ] `config/securite.mfaObligatoire = true` ; `autoInscription` désactivée tant que S-01 n'est pas corrigé.
+- [ ] `config/securite.mfaObligatoire = true` ; `autoInscription` désactivée tant que les correctifs du contre-audit
+      (S-01, N-01 à N-05) n'ont pas été relus par un tiers ; la bascule est réservée au super administrateur.
 - [ ] Ari : désactivée, ou Workers AI seul ; `contexteDossier` désactivé sauf EFVP (`VIE-PRIVEE.md` § 5).
 - [ ] Courriel (Resend) : non activé avant la correction de S-15 si des personnes à risque sont suivies.
 - [ ] Texte de consentement et coordonnées du responsable des renseignements personnels à jour

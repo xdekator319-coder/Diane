@@ -27,6 +27,7 @@ import {
   arrayRemove,
   arrayUnion,
   deleteField,
+  doc,
   serverTimestamp,
   type DocumentData,
   type FieldValue,
@@ -219,14 +220,23 @@ export interface NouveauConsentement {
   signatureDataUrl?: string;
 }
 
+/** Identifiant (généré localement) de la prochaine pièce `dossiers/{id}/consentements/{id}`. */
+export function nouvelIdConsentement(dossierId: string): string {
+  return doc(refs.consentements(dossierId)).id;
+}
+
 /**
  * Enregistre un consentement (et, pour un formulaire papier, la fiche du document de catégorie
  * `consentement` à laquelle le fichier sera rattaché), met à jour le résumé du dossier.
+ * N-09 : pièce et résumé dans le même lot ; un résumé `valide` cite sa pièce (`pieceId`) — calculé par
+ * `resumeConsentement` avec `consentementId` (voir `nouvelIdConsentement`).
  * Renvoie l'identifiant du document créé pour le formulaire papier (à téléverser), sinon `null`.
  */
 export function enregistrerConsentement(o: {
   dossier: DossierAvecId;
   uid: string;
+  /** Identifiant de la pièce à créer (`nouvelIdConsentement`), cité par le résumé s'il est courant. */
+  consentementId: string;
   consentement: NouveauConsentement;
   resume: ConsentementResume;
   avecDocument: boolean;
@@ -272,7 +282,7 @@ export function enregistrerConsentement(o: {
       creeLe: serverTimestamp(),
       creePar: uid,
     },
-    { lot },
+    { lot, id: o.consentementId },
   ).id;
   modifierDocument(refs.dossier(dossier.id), { consentement: o.resume, ...champsModification(uid) }, { lot });
   journaliser(
@@ -287,7 +297,10 @@ export function enregistrerConsentement(o: {
   return { consentementId, documentId };
 }
 
-/** Retire un consentement (ajout unique de `revocation`) et met à jour le résumé du dossier. */
+/**
+ * Retire un consentement (ajout unique de `revocation`) et met à jour le résumé du dossier dans le même lot
+ * (N-09 : la révocation de la pièce citée par un résumé `valide` est refusée si le résumé n'est pas réécrit).
+ */
 export function revoquerConsentement(o: {
   dossier: DossierAvecId;
   uid: string;

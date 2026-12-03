@@ -338,9 +338,10 @@ export function peut(acteur: Acteur, capacite: Capacite, contexte: ContextePermi
       if (role === 'beneficiaire' || role === 'benevole') return false;
       if (note?.confidentialite === 'confidentielle') {
         // Le cercle n'ouvre l'accès qu'aux profils cliniques (jamais à l'accueil) — aligné sur les règles Firestore.
-        // S-08 : l'intervenant du cercle doit aussi être de l'équipe actuelle du dossier (ou l'auteur).
+        // S-08 : l'intervenant du cercle doit aussi être de l'équipe actuelle du dossier. Sortir de l'équipe
+        // révoque l'accès, y compris à ses propres notes : l'auteur n'a plus d'exception (règles Firestore).
         if (note.cercle.includes(uid)) {
-          if (role === 'intervenant') return equipe || note.auteurId === uid;
+          if (role === 'intervenant') return equipe;
           return role === 'admin' && p.notes >= 1;
         }
         return role === 'admin' && p.notes === 3;

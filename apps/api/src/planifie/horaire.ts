@@ -6,6 +6,7 @@
  *   Destinataires : le dossier du rendez-vous et les participants d'un rendez-vous de groupe (Q-16).
  *   - courriel seulement si le dossier a choisi `preferenceContact: 'courriel'`, a un consentement
  *     `valide` et une adresse — compte du portail ou non (S-15, Q-02) ; jamais de lieu ni de motif ;
+ *     jamais pour un rendez-vous masqué au portail (`visiblePortail: false`, N-08) ;
  *   - notification au portail seulement si le rendez-vous est visible au portail (`visiblePortail`).
  *   Chaque envoi porte une clé d'idempotence (`rappel-{rdv}-{seuil}-{début}-{dossier}`) : une reprise ne
  *   délivre jamais deux fois le même courriel. Le rendez-vous n'est marqué que si TOUS ses envois ont
@@ -160,9 +161,11 @@ export async function tacheHoraire(env: Env, o: OptionsHoraire = {}): Promise<Bi
 
     for (const { rdv, seuils: s, debut, rearme, dossiers } of dus) {
       const d = rdv.donnees;
-      const aEnvoyer = fournisseur.actif
-        ? dossiers.map((id) => ({ id, a: infos.get(id)?.courriel ?? null })).filter((x) => x.a)
-        : [];
+      // N-08 : un rendez-vous que l'équipe a masqué au portail n'est jamais annoncé par courriel.
+      const aEnvoyer =
+        fournisseur.actif && d.visiblePortail !== false
+          ? dossiers.map((id) => ({ id, a: infos.get(id)?.courriel ?? null })).filter((x) => x.a)
+          : [];
       if (bilan.courriels + aEnvoyer.length > maxCourriels) {
         bilan.reportes++;
         continue; // non marqué : repris à l'exécution suivante

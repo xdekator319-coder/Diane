@@ -9,6 +9,7 @@ export { GardeRoute } from './GardeRoute';
 export { EcranSession } from './EcranSession';
 export { VerrouillageInactivite } from './VerrouillageInactivite';
 export { messageErreurAuth, codeErreur } from './erreurs';
+export { nomCompletProfil } from './nom';
 export {
   CHEMINS,
   cheminProfil,

@@ -2,16 +2,46 @@
 
 import { LIBELLES_DOMAINE, nomComplet } from '@diane/shared';
 import { limit, orderBy, query, where } from 'firebase/firestore';
-import { InboxIcon } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { InboxIcon, InfoIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Chargement, DateRelative, EtatVide } from '@/components/commun';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { refs, useCollection } from '@/lib/firestore';
 import { cn } from '@/lib/utils';
 
 import { DetailPreDossier } from './DetailPreDossier';
+import { bilanFusion, type ResultatFusion } from './regles';
+
+/**
+ * Bilan d'une fusion, affiché au-dessus de la file (la demande fusionnée en a disparu) jusqu'à sa
+ * fermeture : compte rattaché ou non, rendez-vous annulés ou repris, et suite à donner.
+ */
+export function BilanFusion({ resultat, onFermer }: { resultat: ResultatFusion; onFermer: () => void }) {
+  const bilan = bilanFusion(resultat);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <Alert ref={ref} tabIndex={-1} role="status" className="outline-none" data-testid="bilan-fusion">
+      {bilan.accesPortailARefaire ? <TriangleAlertIcon aria-hidden /> : <InfoIcon aria-hidden />}
+      <AlertTitle>{bilan.titre}</AlertTitle>
+      <AlertDescription>
+        {bilan.lignes.length > 0 && (
+          <ul className="flex list-disc flex-col gap-1 pl-5">
+            {bilan.lignes.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        )}
+        <Button type="button" variant="outline" className="mt-2 min-h-11 md:min-h-9" onClick={onFermer}>
+          <XIcon aria-hidden data-icon="inline-start" />
+          Fermer ce bilan
+        </Button>
+      </AlertDescription>
+    </Alert>
+  );
+}
 
 /** Nombre maximal de demandes chargées dans la file. */
 const LIMITE_FILE = 100;
@@ -33,8 +63,18 @@ export function FilePreDossiers() {
   );
   const { donnees, chargement, erreur, accesRefuse } = useCollection(requete);
   const [selectionId, setSelectionId] = useState<string | null>(null);
+  const [bilan, setBilan] = useState<ResultatFusion | null>(null);
   // Une demande traitée disparaît de la file : la sélection est alors abandonnée.
   const selection = donnees.find((d) => d.id === selectionId) ?? null;
+  const avecBilan = (contenu: ReactNode) =>
+    bilan ? (
+      <div className="flex flex-col gap-4">
+        <BilanFusion resultat={bilan} onFermer={() => setBilan(null)} />
+        {contenu}
+      </div>
+    ) : (
+      contenu
+    );
 
   if (chargement) return <Chargement variante="lignes" libelle="Chargement des pré-dossiers…" />;
   if (erreur) {
@@ -47,16 +87,16 @@ export function FilePreDossiers() {
     );
   }
   if (donnees.length === 0) {
-    return (
+    return avecBilan(
       <EtatVide
         icone={InboxIcon}
         titre="Aucun pré-dossier à valider"
         description="Les demandes déposées sur le portail apparaîtront ici."
-      />
+      />,
     );
   }
 
-  return (
+  return avecBilan(
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[22rem_1fr]">
       <section
         aria-labelledby="titre-file"
@@ -100,7 +140,10 @@ export function FilePreDossiers() {
             key={selection.id}
             dossier={selection}
             onRetour={() => setSelectionId(null)}
-            onTermine={() => setSelectionId(null)}
+            onTermine={(resultat) => {
+              setSelectionId(null);
+              if (resultat) setBilan(resultat);
+            }}
           />
         ) : (
           <EtatVide
@@ -109,6 +152,6 @@ export function FilePreDossiers() {
           />
         )}
       </div>
-    </div>
+    </div>,
   );
 }

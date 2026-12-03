@@ -10,6 +10,7 @@ import { decodeJwt, exportJWK, exportPKCS8, generateKeyPair, SignJWT, type JWK }
 import { vi } from 'vitest';
 
 import type { Env } from '../src/env';
+import { viderCacheConfigPublique } from '../src/lib/config';
 import { viderCacheGoogle } from '../src/lib/google';
 import { viderLimitesMemoire } from '../src/lib/limites';
 import { decoderValeur, encoderValeur, HorodatageFs, type ValeurFs } from '../src/lib/firestore';
@@ -262,6 +263,8 @@ export interface CompteFaux {
   mfaInfo: unknown[];
   displayName?: string;
   validSince?: string;
+  /** Nombre de changements de mot de passe par l'API d'administration (la valeur n'est pas conservée). */
+  motsDePasseModifies?: number;
 }
 
 export interface Appel {
@@ -286,6 +289,12 @@ export class Simulateur {
   readonly clesIdempotence = new Set<string>();
   /** Le faux Resend répond en erreur (tests de reprise). */
   courrielEnEchec = false;
+  /** Le changement de mot de passe (accounts:update) échoue (tests N-01). */
+  motDePasseEnEchec = false;
+  /** L'envoi du lien de (ré)initialisation (accounts:sendOobCode) échoue (tests N-01). */
+  lienEnEchec = false;
+  /** Courriels de (ré)initialisation du mot de passe « envoyés » par Firebase (adresses). */
+  readonly liensEnvoyes: string[] = [];
   /** Nombre de runAggregationQuery reçues (Q-01). */
   agregations = 0;
   private nUid = 0;
@@ -294,6 +303,7 @@ export class Simulateur {
   installer(): this {
     viderCacheGoogle();
     viderLimitesMemoire();
+    viderCacheConfigPublique();
     vi.stubGlobal('fetch', (entree: RequestInfo | URL, init?: RequestInit) =>
       this.traiter(new Request(entree, init)),
     );
@@ -442,6 +452,10 @@ export class Simulateur {
         if (c.mfa && typeof c.mfa === 'object') u.mfaInfo = [];
         if (typeof c.emailVerified === 'boolean') u.emailVerified = c.emailVerified;
         if (typeof c.displayName === 'string') u.displayName = c.displayName;
+        if (typeof c.password === 'string') {
+          if (this.motDePasseEnEchec) return ko('INTERNAL_ERROR');
+          u.motsDePasseModifies = (u.motsDePasseModifies ?? 0) + 1;
+        }
         return Response.json({ localId: u.localId });
       }
       case ':lookup': {
@@ -458,6 +472,8 @@ export class Simulateur {
         return Response.json({});
       case ':sendOobCode': {
         if (!parCourriel(c.email)) return ko('EMAIL_NOT_FOUND');
+        if (this.lienEnEchec) return ko('INTERNAL_ERROR');
+        if (c.returnOobLink !== true) this.liensEnvoyes.push(String(c.email).toLowerCase());
         return Response.json(
           c.returnOobLink === true
             ? {

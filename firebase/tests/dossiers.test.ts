@@ -234,7 +234,7 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
       await ko(maj('accueil', 'D1', { urgenceGlobale: 'faible' }));
       await ok(
         maj('accueil', 'D1', {
-          consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: true },
+          consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false, pieceId: 'k1' },
         }),
       );
       await ko(maj('accueil', 'D1', { statut: 'clos' }));
@@ -251,21 +251,202 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
           statut: 'valide',
           partageEquipe: true,
           partagePartenaires: false,
-          expireLe: '2027-12-31',
+          pieceId: 'k1',
           ...o,
         },
       });
       await ok(maj('intervenant', 'D1', c()));
-      await ok(maj('adminRestreint', 'D1', c({ statut: 'retire' })));
-      await ok(maj('accueil', 'D1', c({ statut: 'expire' })));
+      await ok(maj('adminRestreint', 'D1', c({ statut: 'retire', partageEquipe: false })));
+      await ok(maj('accueil', 'D1', c({ statut: 'expire', expireLe: '2025-12-31' })));
       await ko(maj('accueil', 'D1', c({ statut: 'signe' })));
       await ko(maj('accueil', 'D1', c({ partageEquipe: 'oui' })));
-      await ko(maj('accueil', 'D1', c({ expireLe: 'demain' })));
+      await ko(maj('accueil', 'D1', c({ statut: 'expire', expireLe: 'demain' })));
       await ko(maj('accueil', 'D1', c({ portee: 'totale' })));
+      await ko(maj('accueil', 'D1', c({ statut: 'retire', pieceId: 'x'.repeat(129) })));
       await ko(maj('accueil', 'D1', { consentement: 'valide' }));
       await ko(maj('intervenantHors', 'D1', c()));
       await ko(maj('benevole', 'D1', c()));
       await ko(maj('beneficiaire', 'D1', c({ statut: 'retire' })));
+    });
+
+    // N-09 : un résumé « valide » repose sur une pièce consentements/{pieceId} existante, non révoquée, conforme.
+    describe('résumé « valide » adossé à une pièce (N-09)', () => {
+      const valide = (o: Record<string, unknown> = {}) => ({
+        consentement: {
+          statut: 'valide',
+          partageEquipe: true,
+          partagePartenaires: false,
+          pieceId: 'k1',
+          ...o,
+        },
+      });
+      const piece = (uid: string, o: Record<string, unknown> = {}) => ({
+        versionTexte: '1.0',
+        finalites: 'Accompagnement',
+        partageEquipe: true,
+        partagePartenaires: true,
+        mode: 'verbal_consigne',
+        signataire: 'Alex Tremblay',
+        recueilliPar: uid,
+        date: Timestamp.now(),
+        valideJusquau: '2030-01-01',
+        creeLe: serverTimestamp(),
+        creePar: uid,
+        ...o,
+      });
+
+      it('sans pièce, pièce absente ou identifiant invalide : refusé, même au superadmin', async () => {
+        await ko(
+          maj('superadmin', 'D1', {
+            consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false },
+          }),
+        );
+        await ko(maj('accueil', 'D1', valide({ pieceId: 'inexistante' })));
+        await ko(maj('accueil', 'D1', valide({ pieceId: 'k1/../k2' })));
+        await ko(maj('accueil', 'D1', valide({ pieceId: '' })));
+        await ok(maj('accueil', 'D1', valide()));
+      });
+
+      it('pièce révoquée, partages ou échéance différents : refusé', async () => {
+        await ko(maj('accueil', 'D1', valide({ partagePartenaires: true })));
+        await ko(maj('accueil', 'D1', valide({ partageEquipe: false })));
+        await ko(maj('accueil', 'D1', valide({ expireLe: '2030-01-01' })));
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'dossiers/D1/consentements/k1'), {
+            revocation: { date: Timestamp.now(), par: 'accueil' },
+          }),
+        );
+        await ko(maj('accueil', 'D1', valide()));
+      });
+
+      it('pièce et résumé dans le même lot (comme le web) : permis ; pièce révoquée dans le lot : refusé', async () => {
+        const d = bd(t.env, 'intervenant');
+        const lot = writeBatch(d);
+        lot.set(doc(d, 'dossiers/D1/consentements/n9'), piece('interv-equipe'));
+        lot.update(doc(d, 'dossiers/D1'), {
+          ...valide({ pieceId: 'n9', partagePartenaires: true, expireLe: '2030-01-01' }),
+          ...auditMaj('interv-equipe'),
+        });
+        await ok(lot.commit());
+        // Révocation de n9 en laissant le résumé « valide » qui la cite (inchangé) : refus.
+        await ko(
+          updateDoc(doc(d, 'dossiers/D1/consentements/n9'), {
+            revocation: { date: serverTimestamp(), par: 'interv-equipe' },
+          }),
+        );
+        // Révocation d'une autre pièce (k1, non citée) : permise.
+        await ok(
+          updateDoc(doc(d, 'dossiers/D1/consentements/k1'), {
+            revocation: { date: serverTimestamp(), par: 'interv-equipe' },
+          }),
+        );
+        // Révocation de n9 avec un résumé `retire` dans le même lot : permis.
+        const lot3 = writeBatch(d);
+        lot3.update(doc(d, 'dossiers/D1/consentements/n9'), {
+          revocation: { date: serverTimestamp(), par: 'interv-equipe' },
+        });
+        lot3.update(doc(d, 'dossiers/D1'), {
+          consentement: { statut: 'retire', partageEquipe: false, partagePartenaires: false },
+          ...auditMaj('interv-equipe'),
+        });
+        await ok(lot3.commit());
+      });
+
+      it('résumé inchangé (données antérieures sans pieceId) : pas revalidé ; autres statuts sans pièce', async () => {
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'dossiers/D1'), {
+            consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: true },
+          }),
+        );
+        await ok(maj('intervenant', 'D1', { 'identite.nom': 'Autre' }));
+        await ok(
+          maj('accueil', 'D1', {
+            consentement: { statut: 'absent', partageEquipe: false, partagePartenaires: false },
+          }),
+        );
+        await ok(
+          maj('accueil', 'D1', {
+            consentement: { statut: 'retire', partageEquipe: false, partagePartenaires: false },
+          }),
+        );
+      });
+
+      it('dossier clos : retrait d’une pièce parmi deux, le résumé reste « valide » sur l’autre', async () => {
+        await sansRegles(t.env, async (s) => {
+          await setDoc(doc(s, 'dossiers/D1/consentements/k2'), {
+            ...piece('accueil', { creeLe: Timestamp.now() }),
+            partagePartenaires: false,
+            valideJusquau: '2031-01-01',
+          });
+          await updateDoc(doc(s, 'dossiers/D1'), {
+            statut: 'clos',
+            consentement: {
+              statut: 'valide',
+              partageEquipe: true,
+              partagePartenaires: false,
+              pieceId: 'k2',
+              expireLe: '2031-01-01',
+            },
+            cloture: { motif: 'autre', bilan: 'b', par: 'superadmin', date: Timestamp.now() },
+          });
+        });
+        const d = bd(t.env, 'accueil');
+        const lot = writeBatch(d);
+        lot.update(doc(d, 'dossiers/D1/consentements/k2'), {
+          revocation: { date: serverTimestamp(), par: 'accueil' },
+        });
+        lot.update(doc(d, 'dossiers/D1'), { ...valide(), ...auditMaj('accueil') });
+        await ok(lot.commit());
+        // Sans pieceId : refus, même sur un dossier fermé.
+        await ko(
+          maj('accueil', 'D1', {
+            consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false },
+          }),
+        );
+      });
+    });
+
+    // N-02 (variante sans fusion) : valider un pré-dossier lié à un compte exige le courriel du compte sur la fiche.
+    describe('validation d’un pré-dossier lié à un compte du portail (N-02)', () => {
+      const valider = (a: CleActeur, o: Record<string, unknown> = {}) =>
+        maj(a, 'P1', {
+          statut: 'actif',
+          referentId: 'interv-hors',
+          equipeIds: ['interv-hors'],
+          ouvertLe: serverTimestamp(),
+          ...o,
+        });
+
+      it('courriel de la fiche différent de celui du compte : refusé ; corrigé dans la même écriture : permis', async () => {
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'dossiers/P1'), { 'coordonnees.courriel': 'autre@exemple.test' }),
+        );
+        await ko(valider('accueil'));
+        await ko(valider('superadmin'));
+        await ko(maj('superadmin', 'P1', { statut: 'en_attente' }));
+        await ok(valider('accueil', { 'coordonnees.courriel': 'benef-pre@exemple.test' }));
+      });
+
+      it('fiche sans courriel ou compte disparu : refusé ; refus du pré-dossier toujours permis', async () => {
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'dossiers/P1'), { 'coordonnees.courriel': deleteField() }),
+        );
+        await ko(valider('accueil'));
+        await ok(maj('accueil', 'P1', { statut: 'refuse' }));
+        await amorcer(t.env);
+        await sansRegles(t.env, (s) => deleteDoc(doc(s, 'utilisateurs/benef-pre')));
+        await ko(valider('accueil'));
+      });
+
+      it('pré-dossier sans compte lié (accès retiré par l’API) : validation sans contrôle du courriel', async () => {
+        await sansRegles(t.env, (s) =>
+          updateDoc(doc(s, 'dossiers/P1'), {
+            beneficiaireUid: null,
+            'coordonnees.courriel': 'autre@exemple.test',
+          }),
+        );
+        await ok(valider('accueil'));
+      });
     });
 
     it('accueil : validation d’un pré-dossier (pre_dossier → actif | refuse) avec référent', async () => {
@@ -430,10 +611,14 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
 
   // Q-08 : opérations élémentaires sur l'équipe ; un tableau périmé ne réintroduit personne.
   describe('équipe : opérations élémentaires (Q-08)', () => {
-    it('un ajout par écriture ; retraits libres ; remplacement du référent', async () => {
+    it('un ajout et un retrait par écriture (S-02) ; remplacement du référent', async () => {
       await ok(maj('superadmin', 'D1', { equipeIds: arrayUnion('interv-hors') }));
       await ko(maj('superadmin', 'D1', { equipeIds: arrayUnion('admin-etendu', 'superadmin') }));
-      await ok(maj('superadmin', 'D1', { equipeIds: arrayRemove('interv-inactif', 'interv-hors') }));
+      // Plusieurs retraits d'un coup : refusés ; un par écriture : permis.
+      await ko(maj('superadmin', 'D1', { equipeIds: arrayRemove('interv-inactif', 'interv-hors') }));
+      await ko(maj('intervenant', 'D1', { equipeIds: ['interv-equipe'], referentId: 'interv-equipe' }));
+      await ok(maj('superadmin', 'D1', { equipeIds: arrayRemove('interv-inactif') }));
+      await ok(maj('superadmin', 'D1', { equipeIds: arrayRemove('interv-hors') }));
       // Remplacement du référent : gagne le nouveau, perd l'ancien, dans la même écriture.
       await ok(
         maj('superadmin', 'D1', {
@@ -522,6 +707,28 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
       await ko(creer({ coordonnees: { telephones: [], adresseDomiciliation: 'x'.repeat(2001) } }, 'NS2'));
     });
 
+    // Budget de 1000 expressions : la création la plus coûteuse admise (3 membres, 10 numéros, 20 langues) passe.
+    // Le contenu des numéros n'est pas validé par les règles (mesuré : hors budget, voir coordonneesValides).
+    it('budget : création avec 3 membres, 10 téléphones et 20 langues', async () => {
+      const dix = Array.from({ length: 10 }, (_, i) => ({
+        numero: `+1 (514) 555-01${10 + i}`,
+        type: 'mobile',
+        principal: i === 0,
+      }));
+      await ok(
+        setDoc(
+          doc(bd(t.env, 'adminEtendu'), 'dossiers/NT'),
+          nouveauDossier('admin-etendu', {
+            referentId: 'interv-hors',
+            equipeIds: ['interv-hors', 'interv-equipe', 'interv-equipe2'],
+            identite: { ...id, langues: Array.from({ length: 20 }, (_, i) => `l${i}`) },
+            coordonnees: { telephones: dix, sansDomicileFixe: false, courriel: 'a@exemple.test' },
+            urgences: { logement: 'critique', alimentation: 'faible' },
+          }),
+        ),
+      );
+    });
+
     it('domaines et urgences fermés', async () => {
       await ko(creer({ domaines: ['inconnu'] }));
       await ko(creer({ urgences: { logement: 'extreme' } }));
@@ -607,21 +814,26 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}', () => {
         lot.set(doc(d, `dossiers/D1/clotures/${id}`), entree({ rouvertPar: ACTEURS[acteur].uid, ...o }));
         return lot.commit();
       };
+      // N-16 : identifiant automatique du SDK seulement (20 alphanumériques).
+      const auto = 'Ab3dEf6hIj9lMn2pQr5t';
+      await ko(rouvrir({}, 'intervenant', 'c1'));
+      await ko(rouvrir({}, 'intervenant', 'Ab3dEf6hIj9lMn2pQr5'));
+      await ko(rouvrir({}, 'intervenant', 'Ab3dEf6hIj9lMn2pQr5t-'));
       // Sans réouverture dans le même lot : refus.
       await ko(setDoc(doc(db, 'dossiers/D1/clotures/x'), entree()));
       // Copie altérée, champ supplémentaire, auteur usurpé : refus.
-      await ko(rouvrir({ bilan: 'autre bilan' }));
-      await ko(rouvrir({ motif: 'demenagement' }));
-      await ko(rouvrir({ note: 'x' }));
-      await ko(rouvrir({ rouvertPar: 'superadmin' }));
+      await ko(rouvrir({ bilan: 'autre bilan' }, 'intervenant', auto));
+      await ko(rouvrir({ motif: 'demenagement' }, 'intervenant', auto));
+      await ko(rouvrir({ note: 'x' }, 'intervenant', auto));
+      await ko(rouvrir({ rouvertPar: 'superadmin' }, 'intervenant', auto));
       // Non-pilote (accueil) : refus.
-      await ko(rouvrir({}, 'accueil'));
-      await ok(rouvrir());
+      await ko(rouvrir({}, 'accueil', auto));
+      await ok(rouvrir({}, 'intervenant', auto));
       // Lecture : droits « sensible » ; jamais de modification ni de suppression.
-      await ok(getDoc(doc(db, 'dossiers/D1/clotures/c1')));
-      await ko(getDoc(doc(bd(t.env, 'accueil'), 'dossiers/D1/clotures/c1')));
-      await ko(updateDoc(doc(bd(t.env, 'superadmin'), 'dossiers/D1/clotures/c1'), { bilan: 'x' }));
-      await ko(deleteDoc(doc(bd(t.env, 'superadmin'), 'dossiers/D1/clotures/c1')));
+      await ok(getDoc(doc(db, `dossiers/D1/clotures/${auto}`)));
+      await ko(getDoc(doc(bd(t.env, 'accueil'), `dossiers/D1/clotures/${auto}`)));
+      await ko(updateDoc(doc(bd(t.env, 'superadmin'), `dossiers/D1/clotures/${auto}`), { bilan: 'x' }));
+      await ko(deleteDoc(doc(bd(t.env, 'superadmin'), `dossiers/D1/clotures/${auto}`)));
     });
 
     it('dossier refusé : aucune écriture client', async () => {

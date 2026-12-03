@@ -13,7 +13,9 @@ import {
   configOrganismeSaisieSchema,
   configPortailSaisieSchema,
   configSecuriteSaisieSchema,
+  requeteConfigAriSchema,
   type ConfigAriSaisie,
+  type RequeteConfigAri,
   type ConfigOrganismeSaisie,
   type ConfigPortailSaisie,
   type ConfigSecuriteSaisie,
@@ -147,6 +149,17 @@ export function corpsPortailBascule(changement: Partial<Record<ModulePortail, bo
     if (v !== undefined) modules[m] = { actif: v };
   }
   return { modules };
+}
+
+/**
+ * Modules dont la bascule est réservée au super administrateur (N-13) : l'API refuse (403) la bascule
+ * déléguée de l'auto-inscription, qui ouvre toute la surface d'attaque du portail.
+ */
+export const MODULES_PORTAIL_RESERVES_SUPERADMIN: readonly ModulePortail[] = ['autoInscription'];
+
+/** Le module peut-il être basculé par cet administrateur (`complet` = super administrateur) ? */
+export function moduleBasculable(module: ModulePortail, complet: boolean): boolean {
+  return complet || !MODULES_PORTAIL_RESERVES_SUPERADMIN.includes(module);
 }
 
 /** Changement à confirmer explicitement (ouverture de l'auto-inscription). */
@@ -288,6 +301,39 @@ export function disponibiliteFournisseurs(
     else res[f] = disponibles.includes(f) ? 'disponible' : 'indisponible';
   }
   return res;
+}
+
+/** Fournisseurs qui envoient les requêtes à un tiers hors de Cloudflare (acceptation explicite requise). */
+export const FOURNISSEURS_ARI_EXTERNES: readonly FournisseurAri[] = ['gemini', 'anthropic'];
+
+/**
+ * État de l'acceptation du fournisseur externe pour le fournisseur choisi (N-14) :
+ * - `sans_objet` : fournisseur interne (Workers AI, aucun) ;
+ * - `acceptee` : une acceptation enregistrée vise CE fournisseur ;
+ * - `a_accepter` : aucune acceptation, ou une acceptation donnée pour un autre fournisseur (caduque).
+ */
+export function etatAcceptationAri(
+  acceptation: ConfigAriSaisie['acceptationExterne'],
+  fournisseur: FournisseurAri,
+): 'sans_objet' | 'acceptee' | 'a_accepter' {
+  if (!FOURNISSEURS_ARI_EXTERNES.includes(fournisseur)) return 'sans_objet';
+  return acceptation?.fournisseur === fournisseur ? 'acceptee' : 'a_accepter';
+}
+
+/**
+ * Corps de PUT /api/admin/config/ari. `acceptationExterne` est posée par le serveur, jamais envoyée ;
+ * `accepterFournisseurExterne` demande d'enregistrer l'acceptation du fournisseur choisi.
+ */
+export function corpsConfigAri(
+  v: Omit<ConfigAriSaisie, 'acceptationExterne'>,
+  accepterFournisseurExterne: boolean,
+): RequeteConfigAri {
+  const { acceptationExterne: _a, ...reste } = v as ConfigAriSaisie;
+  return requeteConfigAriSchema.parse({
+    ...reste,
+    modele: reste.modele || undefined,
+    accepterFournisseurExterne,
+  });
 }
 
 /** Ce qu'il faut configurer côté Worker pour rendre un fournisseur disponible. */

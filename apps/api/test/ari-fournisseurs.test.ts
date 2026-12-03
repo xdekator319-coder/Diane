@@ -191,19 +191,20 @@ describe('choix du fournisseur', () => {
       choisirFournisseur(env({ GEMINI_API_KEY: 'k' }), {
         fournisseur: 'gemini',
         modele: 'gemini-x',
-        fournisseurExterneAccepte: true,
+        acceptationExterne: { fournisseur: 'gemini' },
       }),
     ).toEqual({
       id: 'gemini',
       modele: 'gemini-x',
       repli: false,
     });
-    // S-11 : sans acceptation explicite, jamais de fournisseur externe, même avec la clé.
-    for (const fournisseurExterneAccepte of [undefined, false]) {
+    // S-11 / N-14 : sans acceptation explicite POUR CE fournisseur, jamais de fournisseur externe, même avec
+    // la clé (une acceptation donnée à un autre fournisseur ne vaut pas).
+    for (const acceptationExterne of [undefined, { fournisseur: 'gemini' as const }]) {
       expect(
         choisirFournisseur(env({ GEMINI_API_KEY: 'k', ANTHROPIC_API_KEY: 'k' }), {
           fournisseur: 'anthropic',
-          fournisseurExterneAccepte,
+          ...(acceptationExterne ? { acceptationExterne } : {}),
         }),
       ).toEqual({ id: 'workers-ai', modele: undefined, repli: true });
     }

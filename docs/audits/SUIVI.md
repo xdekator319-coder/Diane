@@ -1,41 +1,44 @@
 # Diane — Suivi des constats d'audit
 
-> État au 3 décembre 2026, après la vague de correctifs (commit « Correctifs des audits : règles Firestore, API, web »).
+> État au 3 décembre 2026, après la vague de correctifs et après les correctifs du contre-audit de sécurité.
 > Sources : [`AUDIT-SECURITE.md`](AUDIT-SECURITE.md) (S-01 à S-36), [`AUDIT-QUALITE.md`](AUDIT-QUALITE.md) (Q-01 à Q-43, F-01 à F-23),
-> [`RECETTE.md`](RECETTE.md) (essais dans le navigateur).
+> [`CONTRE-AUDIT-SECURITE.md`](CONTRE-AUDIT-SECURITE.md) (relecture des correctifs, N-01 à N-16), [`RECETTE.md`](RECETTE.md) (essais dans le
+> navigateur).
 
 ## Comment lire ce tableau
 
 - **Corrigé** : le correctif est dans le code et couvert par des tests automatisés (unitaires ou règles Firestore sur émulateur).
-  Cela ne vaut pas contre-audit : aucun des deux audits n'a été rejoué après les correctifs.
+  Le contre-audit de sécurité a relu la première vague de correctifs ; les correctifs qu'il a lui-même entraînés
+  (marqués « 2ᵉ passe ») n'ont pas été relus par un tiers à leur tour. L'audit de qualité n'a pas été rejoué.
 - **Partiel** : le risque est réduit, une partie reste ouverte (précisée).
 - **Ouvert** : rien n'a changé dans le code.
 - **Organisme** : relève d'une décision ou d'une action du propriétaire de l'instance (console, contrat, politique).
 
-Décompte : sécurité 36 constats — 21 corrigés, 13 partiels, 2 à la charge de l'organisme ;
+Décompte : sécurité 36 constats — 20 corrigés, 14 partiels, 2 à la charge de l'organisme ; contre-audit 16 constats —
+11 corrigés, 5 partiels ;
 qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F n'ont pas été traités un par un.
 
 ## Sécurité
 
 | N° | Constat | État | Précision |
 | :-- | :-- | :-- | :-- |
-| S-01 | Rattachement d'un compte non vérifié à un dossier réel | Corrigé | Courriel vérifié exigé, fusion réservée au pilotage du dossier cible, cibles closes ou refusées exclues, confirmation « identité vérifiée en personne ». Le portail envoie le courriel de vérification après l'inscription. |
+| S-01 | Rattachement d'un compte non vérifié à un dossier réel | Corrigé (2ᵉ passe) | Le contre-audit a montré que la première correction était contournable (N-01, N-02). Désormais : tout compte existant lié à un dossier est repris en main (mot de passe remplacé, sessions révoquées, lien envoyé à l'adresse) ; la fusion ne rattache un compte que si son courriel vérifié est celui de la fiche cible ; l'attestation « identité vérifiée en personne » est supprimée. |
 | S-02 | Référent désigné librement | Corrigé | Membres habilités et actifs seulement ; équipe initiale de 3 au plus, les suivants s'ajoutent depuis la fiche. |
 | S-03 | Export de dossier trop large | Corrigé | Super administrateur, ou équipe avec lecture et pilotage ; rendez-vous filtrés. |
-| S-04 | Déni de service sur le quota Firestore | Partiel | Filtre en mémoire et plafonds par adresse et globaux. La liaison de limitation de débit de Cloudflare reste désactivée (disponibilité non confirmée sur le palier gratuit). |
+| S-04 | Déni de service sur le quota Firestore | Partiel | Filtre en mémoire et plafonds par adresse (IPv6 par /64) et globaux ; configuration publique servie par l'API avec cache, lecture anonyme fermée dans Firestore ; connexions plafonnées par compte. Restent : pas d'App Check, liaison de limitation de débit de Cloudflare désactivée, filtre en mémoire propre à chaque isolat (voir N-07). |
 | S-05 | Journal d'audit falsifiable et non exhaustif | Partiel | Chaque client est limité à son nom et aux actions de son rôle, mais peut encore omettre une entrée ou en créer une fausse dans ce périmètre. Une journalisation entièrement côté serveur reste à faire. |
 | S-06 | Notifications arbitraires, expéditeur invisible | Corrigé | Destinataire lié à l'émetteur selon le type, liens internes stricts, émetteur affiché. |
 | S-07 | Rendez-vous lisibles hors périmètre | Corrigé | Limite : un lecteur restreint ne voit plus les ateliers collectifs d'un dossier. |
 | S-08 | Notes confidentielles et « cercle » | Corrigé | |
 | S-09 | Prise de contrôle par le lien de réinitialisation | Corrigé | En production, le lien n'est jamais renvoyé au personnel : Firebase l'envoie à l'adresse du compte. |
-| S-10 | Second facteur « au premier usage », fenêtre de jeton | Partiel | Sessions révoquées à la désactivation et à la réinitialisation du second facteur (`jetonsValidesApres`, contrôlé par l'API et les règles). L'enrôlement au premier usage reste le modèle retenu. |
+| S-10 | Second facteur « au premier usage », fenêtre de jeton | Partiel | Sessions révoquées à la désactivation, à la réinitialisation du second facteur et à toute liaison d'un compte à un dossier (`jetonsValidesApres`, contrôlé par l'API et les règles ; un champ mal typé vaut refus). L'enrôlement au premier usage reste le modèle retenu. |
 | S-11 | Ari : données vers des fournisseurs hors Canada | Partiel | Un fournisseur externe exige une acceptation explicite enregistrée ; sinon Workers AI. Tout fournisseur traite hors Canada : voir `VIE-PRIVEE.md`. Ari reste désactivée par défaut. |
 | S-12 | Résidence des données surévaluée | Corrigé | Documentation rectifiée. |
-| S-13 | Effacement incomplet, durées non définies | Partiel | Effacement étendu (comptes, fichiers, créneaux, rendez-vous de groupe, tâches, notifications) avec indicateur d'achèvement. Les durées de conservation restent à fixer par l'organisme. |
+| S-13 | Effacement incomplet, durées non définies | Partiel | Effacement étendu (comptes, fichiers, créneaux, rendez-vous de groupe, tâches, notifications, bilans de clôture) avec indicateur d'achèvement ; purge quotidienne des comptes auto-inscrits sans dossier après 30 jours. Les durées de conservation restent à fixer par l'organisme. |
 | S-14 | Appareil perdu : cache en clair | Partiel | Verrouillage aussi hors ligne, purge du cache s'il n'y a pas d'écriture en attente. Sinon le cache reste sur le disque, non chiffré. Pas de mode « appareil partagé ». |
-| S-15 | Rappels par courriel sans consentement | Corrigé | Préférence de contact et consentement valide exigés ; ni lieu ni motif dans le courriel. |
-| S-16 | Schéma des dossiers trop permissif | Partiel | Le contenu de chaque téléphone n'est pas validé par les règles (seulement leur nombre). |
-| S-17 | Nom d'auteur libre | Corrigé | Le nom doit être celui du profil. |
+| S-15 | Rappels par courriel sans consentement | Partiel | Préférence de contact et consentement valide exigés ; ni lieu ni motif dans le courriel ; aucun rappel pour un rendez-vous masqué au portail (N-08) ; le consentement « valide » doit citer une pièce existante (N-09) et n'est plus importé d'un tiers par la fusion (N-05). Restent : pas de consentement propre aux rappels ni d'indicateur de « contact sécuritaire ». |
+| S-16 | Schéma des dossiers trop permissif | Partiel | `lieu` borné sur les rendez-vous et les créneaux, consentement lié à sa pièce. Le contenu de chaque téléphone n'est pas validé par les règles (seulement leur nombre) : mesuré, cela dépasse le budget de 1000 expressions par requête. |
+| S-17 | Nom d'auteur libre | Corrigé (2ᵉ passe) | Le nom doit être celui du profil, y compris pour les révisions du plan (oubli relevé par le contre-audit). |
 | S-18 | Identifiants non encodés (REST, R2) | Corrigé | |
 | S-19 | Objet R2 écrit avant la validation | Corrigé | |
 | S-20 | Ressources statiques sans en-têtes | Corrigé | Fichier `_headers` ; à confirmer sur la production après déploiement. |
@@ -45,7 +48,7 @@ qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F
 | S-24 | Statistiques : petits effectifs | Partiel | Délais par urgence masqués sous le seuil ; les compteurs stockés restent en clair pour le personnel autorisé. |
 | S-25 | Oracle d'existence | Corrigé | |
 | S-26 | Énumération à la connexion | Corrigé | Message d'échec identique. |
-| S-27 | Quota de pré-demandes épuisable | Partiel | La moitié du quota est réservée aux courriels vérifiés. |
+| S-27 | Quota de pré-demandes épuisable | Partiel | Courriel vérifié exigé pour toute pré-demande ; notifications plafonnées à 10 par pré-demande. Une adresse jetable vérifiée consomme toujours le quota. |
 | S-28 | `docs/SECURITE.md` absent | Corrigé | |
 | S-29 | Accès du bénéficiaire à ses données | Corrigé | « Télécharger mes données » dans le profil du portail, journalisé. |
 | S-30 | Clé API Firebase non restreinte | Organisme | À restreindre dans la console Google Cloud (référents HTTP, API autorisées). |
@@ -55,6 +58,35 @@ qualité (Q) 43 constats — 36 corrigés, 7 partiels. Les 23 constats mineurs F
 | S-34 | Liens dans les réponses d'Ari | Corrigé | |
 | S-35 | Historique « assistant » contrôlé par le client | Corrigé | |
 | S-36 | `ENVIRONMENT=dev` en production | Corrigé | Réponse 503 hors hôte local. |
+
+### Contre-audit de sécurité (N-01 à N-16)
+
+Correctifs appliqués le 3 décembre 2026, couverts par des tests (API, règles sur émulateur, web) et rejoués dans le
+navigateur sur émulateurs. Ils n'ont pas été relus par un tiers.
+
+| N° | Constat | État | Précision |
+| :-- | :-- | :-- | :-- |
+| N-01 | Rattachement sans révocation ni réinitialisation | Corrigé | Reprise en main du compte à chaque liaison (« Accès au portail » et fusion) ; si une étape échoue, rien n'est lié. |
+| N-02 | « Identité vérifiée en personne » atteste la personne, pas le compte | Partiel | Fusion : rattachement seulement si le courriel vérifié du compte est celui de la fiche cible, sinon compte détaché. Validation d'un pré-dossier : les règles exigent que le courriel de la fiche soit celui du compte lié, et l'intervenant confirme l'adresse avec la personne ; il n'y a pas de preuve de contrôle du compte (code à usage unique). |
+| N-03 | Réservation en ligne sur un pré-dossier ; le rendez-vous suit la fusion | Corrigé autrement | Le cahier des charges prévoit un premier créneau dès la pré-demande : la réservation reste permise sur un pré-dossier, avec courriel vérifié, et sur un dossier actif seulement. À la fusion sans rattachement et au refus, les rendez-vous sont annulés et les créneaux libérés. |
+| N-04 | Messages et pièces d'un tiers injectés par la fusion | Corrigé | Sans rattachement : messages non déplacés, pièces masquées au portail ; messages écrits sans écrasement. |
+| N-05 | Consentement d'un tiers repris par la fusion | Corrigé | Repris seulement si le compte est rattaché. |
+| N-06 | `clotures` ni effacée ni exportée | Corrigé | Un test compare la liste de l'API aux blocs des règles. |
+| N-07 | Épuisement des quotas Firestore | Partiel | Voir S-04. Un compte auto-inscrit qui a un pré-dossier peut encore écrire des entrées d'audit sans plafond. |
+| N-08 | Rappels pour des rendez-vous masqués | Corrigé | |
+| N-09 | Consentement « valide » sans pièce | Corrigé | Les règles exigent une pièce existante, non retirée, aux mêmes partages et à la même échéance ; une pièce citée ne peut être révoquée sans réécrire le résumé. Un résumé déjà stocké sans pièce n'est pas revalidé tant qu'il n'est pas réécrit. |
+| N-10 | Révocation ignorée si le champ est mal typé | Corrigé | |
+| N-11 | Téléversements sans plafond | Corrigé | Refus sur dossier clos, refusé ou archivé ; plafonds par dossier et par jour, plus stricts sur un pré-dossier. Le plafond n'est pas transactionnel (dépassement possible d'un fichier). |
+| N-12 | Créneaux libres lisibles par tout compte auto-inscrit | Partiel | Lecture réservée au titulaire d'un dossier actif ou d'un pré-dossier (conséquence du choix fait pour N-03). |
+| N-13 | `autoInscription` activable par un administrateur délégué | Corrigé | Réservé au super administrateur (API et interface). |
+| N-14 | Acceptation du fournisseur externe d'Ari | Corrigé | Enregistrée avec le fournisseur, la date et l'auteur ; caduque si le fournisseur change ; journal détaillé. |
+| N-15 | Adresse du compte du portail choisie librement | Corrigé | L'adresse est celle de la fiche ; dossiers non ouverts refusés ; référent notifié. |
+| N-16 | Points divers | Partiel | Faits : `modifiePar` n'est plus public, identifiant des clôtures imposé, `dossierId` du journal d'Ari vérifié, purge des comptes auto-inscrits sans dossier. Restent : fusion non atomique, archivage de la clôture non imposé à la réouverture. |
+
+Réserves du contre-audit laissées en l'état : S-02 (l'accueil change le référent de tout dossier ouvert : conforme à
+la matrice des rôles), S-06 (notification de type « tâche » sans lien vérifiable avec une tâche), S-26 (temps de
+réponse de l'inscription différent selon que l'adresse a déjà un compte), S-14 (session persistée après fermeture de
+l'onglet).
 
 ## Qualité
 
@@ -101,7 +133,8 @@ F-20 et F-21.
 
 ## Ce qui reste avant des données réelles
 
-1. Rejouer un audit de sécurité sur la version corrigée (les correctifs n'ont été vérifiés que par leurs propres tests).
+1. Faire relire par un tiers les correctifs du contre-audit, en particulier le rattachement de compte et la fusion.
+   Tant que ce n'est pas fait, garder le module `autoInscription` désactivé : les scénarios les plus graves en dépendent.
 2. Journalisation d'audit côté serveur pour les actions sensibles (S-05).
 3. Décisions de l'organisme : S-30, S-32, purge de l'ancien commit par le support de GitHub (S-31), durées de conservation (S-13), choix du fournisseur d'Ari (S-11), Q-30.
 4. Mesures en production : CPU des tâches planifiées (Q-12), quotas Firestore (Q-01), envoi réel des courriels.

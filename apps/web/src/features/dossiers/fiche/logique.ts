@@ -56,6 +56,8 @@ export function statutConsentementEffectif(
 
 /** Données minimales d'un consentement pour calculer le résumé du dossier. */
 export interface EntreeConsentement {
+  /** Identifiant de la pièce `dossiers/{id}/consentements/{id}` (devient `pieceId` du résumé « valide »). */
+  id: string;
   /** Date du recueil (ms). */
   dateMs: number;
   /** Date de création (ms), pour départager deux recueils à la même date. */
@@ -79,8 +81,10 @@ export function consentementCourant<T extends EntreeConsentement>(entrees: reado
 
 /**
  * Résumé `dossier.consentement` (forme EXACTE validée par les règles : `statut`, `partageEquipe`,
- * `partagePartenaires`, `expireLe?`). Le consentement le plus récent fait foi : retiré → `retire`
+ * `partagePartenaires`, `expireLe?`, `pieceId?`). Le consentement le plus récent fait foi : retiré → `retire`
  * (partages suspendus), date de validité passée → `expire`, sinon `valide`. Aucun consentement → `absent`.
+ * N-09 : un résumé `valide` cite la pièce qui le fonde (`pieceId`), aux mêmes partages et à la même échéance
+ * (`expireLe` = `valideJusquau` de la pièce, absent si elle n'en porte pas) : les règles le vérifient.
  */
 export function resumeConsentement(
   entrees: readonly EntreeConsentement[],
@@ -95,6 +99,7 @@ export function resumeConsentement(
     partageEquipe: courant.partageEquipe,
     partagePartenaires: courant.partagePartenaires,
     ...(courant.valideJusquau ? { expireLe: courant.valideJusquau } : {}),
+    ...(expire ? {} : { pieceId: courant.id }),
   };
 }
 
@@ -491,10 +496,10 @@ export interface EtapeEquipe {
 }
 
 /**
- * Découpe un changement d'équipe en écritures élémentaires acceptées par les règles (Q-08) : jamais
- * de tableau complet (qui écraserait une modification concurrente), au plus un ajout par lot ;
- * ajout et retrait dans le même lot seulement pour le remplacement du référent (nouveau ajouté,
- * ancien retiré). Ordre : changement de référent, puis un lot par ajout, puis les retraits restants.
+ * Découpe un changement d'équipe en écritures élémentaires acceptées par les règles (Q-08, S-02) : jamais
+ * de tableau complet (qui écraserait une modification concurrente), au plus un ajout ET au plus un retrait
+ * par lot ; ajout et retrait dans le même lot seulement pour le remplacement du référent (nouveau ajouté,
+ * ancien retiré). Ordre : changement de référent, puis un lot par ajout, puis un lot par retrait restant.
  */
 export function etapesEquipe(
   avant: { equipeIds: readonly string[]; referentId: string | null },
@@ -518,7 +523,8 @@ export function etapesEquipe(
     etapes.push(etape);
   }
   for (const u of ajouts) etapes.push({ ajouts: [u], retraits: [] });
-  if (retraits.length > 0) etapes.push({ ajouts: [], retraits });
+  // S-02 : une écriture ne retire qu'un seul membre (`arrayRemove(a, b)` est refusé).
+  for (const u of retraits) etapes.push({ ajouts: [], retraits: [u] });
   return etapes;
 }
 

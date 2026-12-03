@@ -17,17 +17,24 @@
  * 4. signalement au(x) superadmin(s) des dossiers clos/archivés dont `conservationJusquau` est dépassé
  *    (JAMAIS de suppression automatique ; au plus tous les 30 jours ; filtre serveur et curseur, Q-12/Q-13) ;
  * 5. purges (Q-14) : compteurs `limites` expirés (jusqu'à 3 × 400), notifications lues de plus de 90 jours,
- *    journal `courriels` de plus de 30 jours — la politique TTL native exige la facturation.
+ *    journal `courriels` de plus de 30 jours — la politique TTL native exige la facturation ;
+ * 6. comptes auto-inscrits abandonnés (S-27 / N-16) : profil `origine: 'auto_inscription'`, bénéficiaire,
+ *    sans `dossierId`, créé il y a plus de `DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS` jours et qu'aucun dossier
+ *    ne référence (`beneficiaireUid`) → compte d'authentification puis profil supprimés, avec une entrée
+ *    d'audit. Borné (`MAX_COMPTES_PURGES` par exécution), page de `PAGE_COMPTES_AUTO_INSCRITS` profils avec
+ *    curseur de reprise (`systeme/taches.curseurs.comptesAutoInscrits`).
  *
  * Chaque étape est isolée et consignée dans `systeme/taches` (Q-22, `suivi.ts`).
  * Coût estimé (Q-24) : quotidienne ≈ 12 sous-requêtes, entretien ≈ 12, statistiques ≈ 40 ; le CPU est dominé
  * par le décodage JSON (≈ 1 ms par 100 documents) : < 10 ms par exécution aux plafonds par défaut.
  */
 import type { Env } from '../env';
+import { ecritureAudit } from '../lib/audit';
 import { lireConfigs } from '../lib/config';
 import {
   ajouterAuTableau,
   enMs,
+  ErreurFirestore,
   HEURE_SERVEUR,
   HorodatageFs,
   type DocFs,
@@ -36,7 +43,8 @@ import {
   type Requete,
 } from '../lib/firestore';
 import { ecritureNotification, lienDossier } from '../lib/notifications';
-import { firestoreServeur } from '../lib/services';
+import { ErreurIdentite } from '../lib/identite';
+import { firestoreServeur, identiteServeur } from '../lib/services';
 import { ajouterJours, dateCivileFuseau, ecartJours } from '../lib/temps';
 import { recalculerStatistiques } from '../statistiques/recalcul';
 import { curseur, enregistrerEtapes, lireSuivi, type ResultatEtape } from './suivi';
@@ -50,6 +58,14 @@ export const PAGE_CONSERVATION = 300;
 export const PURGE_NOTIFICATIONS_JOURS = 90;
 /** Âge du journal des courriels purgé (jours). */
 export const PURGE_COURRIELS_JOURS = 30;
+/** Âge (jours) au-delà duquel un compte auto-inscrit sans dossier est supprimé (S-27 / N-16). */
+export const DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS = 30;
+/** Profils auto-inscrits examinés par exécution. */
+export const PAGE_COMPTES_AUTO_INSCRITS = 100;
+/** Comptes supprimés au plus par exécution (une sous-requête Identity Platform + un commit chacun). */
+export const MAX_COMPTES_PURGES = 10;
+/** Candidats vérifiés au plus par exécution (une requête `in` sur les dossiers : 30 valeurs au plus). */
+const CANDIDATS_COMPTES_PURGES = 30;
 
 export interface OptionsQuotidien {
   maintenant?: Date;
@@ -59,6 +75,7 @@ export interface OptionsQuotidien {
   maxConsentements?: number;
   maxConservation?: number;
   maxPurgeLimites?: number;
+  maxComptesPurges?: number;
 }
 
 export interface BilanQuotidien {
@@ -69,6 +86,7 @@ export interface BilanQuotidien {
   limitesPurgees: number;
   notificationsPurgees: number;
   courrielsPurges: number;
+  comptesPurges: number;
   statistiques: boolean;
   erreurs: string[];
 }
@@ -82,6 +100,7 @@ function bilanVide(): BilanQuotidien {
     limitesPurgees: 0,
     notificationsPurgees: 0,
     courrielsPurges: 0,
+    comptesPurges: 0,
     statistiques: false,
     erreurs: [],
   };
@@ -411,6 +430,89 @@ export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promis
       },
       1,
     );
+  });
+
+  // 6. Comptes auto-inscrits sans dossier (S-27 / N-16) ------------------------------------------------
+  await etape('comptesAutoInscrits', async () => {
+    const max = o.maxComptesPurges ?? MAX_COMPTES_PURGES;
+    const depuis = curseur(suivi, 'comptesAutoInscrits');
+    const reprise = typeof depuis === 'string' && depuis ? depuis : null;
+    // Égalité + tri sur le nom : index simple, aucun index composite requis.
+    const page = await fs.requete({
+      collection: 'utilisateurs',
+      filtres: [['origine', '==', 'auto_inscription']],
+      tri: [{ champ: '__name__' }],
+      ...(reprise ? { apres: [`utilisateurs/${reprise}`] } : {}),
+      champs: ['role', 'dossierId', 'creeLe'],
+      limite: PAGE_COMPTES_AUTO_INSCRITS,
+    });
+    const seuil = maintenant - DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS * JOUR;
+    const candidats: DocFs[] = [];
+    let dernierExamine: string | null = null;
+    let pageEntiere = true;
+    for (const p of page) {
+      if (candidats.length >= CANDIDATS_COMPTES_PURGES) {
+        pageEntiere = false;
+        break;
+      }
+      dernierExamine = p.id;
+      const creeLe = enMs(p.donnees.creeLe);
+      // Prudence : rôle autre que bénéficiaire, dossier renseigné (même invalide) ou date absente → conservé.
+      if (p.donnees.role !== 'beneficiaire' || p.donnees.dossierId != null) continue;
+      if (creeLe === null || creeLe > seuil) continue;
+      candidats.push(p);
+    }
+    const lies = new Set<string>();
+    if (candidats.length > 0) {
+      const dossiers = await fs.requete({
+        collection: 'dossiers',
+        filtres: [['beneficiaireUid', 'in', candidats.map((p) => p.id)]],
+        champs: ['beneficiaireUid'],
+        limite: 100,
+      });
+      for (const d of dossiers) lies.add(String(d.donnees.beneficiaireUid));
+    }
+    const idt = identiteServeur(env);
+    let dernierTraite: string | null = null;
+    let interrompu = false;
+    for (const p of candidats) {
+      if (!lies.has(p.id)) {
+        if (bilan.comptesPurges >= max) {
+          interrompu = true;
+          break;
+        }
+        // Compte d'authentification d'abord : un échec ensuite laisse un profil que l'exécution suivante
+        // retrouve et termine (compte déjà absent toléré) ; jamais un compte sans profil introuvable.
+        try {
+          await idt.supprimer(p.id);
+        } catch (e) {
+          if (!(e instanceof ErreurIdentite && e.code === 'USER_NOT_FOUND')) throw e;
+        }
+        try {
+          await fs.ecrireLot([
+            // Précondition : un profil modifié entre-temps (pré-demande en cours) n'est pas supprimé.
+            { type: 'supprimer', chemin: p.chemin, precondition: { majLe: p.majLe } },
+            ecritureAudit({
+              acteur: { uid: 'systeme', role: 'superadmin', nom: 'automatique', prenom: 'Tâche' },
+              action: 'suppression',
+              cible: { type: 'utilisateur', id: p.id },
+              details: `Compte du portail auto-inscrit sans dossier depuis plus de ${DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS} jours supprimé (compte et profil)`,
+            }),
+          ]);
+          bilan.comptesPurges++;
+        } catch (e) {
+          if (!(e instanceof ErreurFirestore && e.estConflit)) throw e;
+        }
+      }
+      dernierTraite = p.id;
+    }
+    // Plafond atteint : reprise juste après le dernier candidat traité ; page examinée en entier et
+    // incomplète : tour terminé ; sinon reprise après le dernier profil examiné.
+    curseurs.comptesAutoInscrits = interrompu
+      ? (dernierTraite ?? reprise)
+      : pageEntiere && page.length < PAGE_COMPTES_AUTO_INSCRITS
+        ? null
+        : dernierExamine;
   });
 
   await enregistrerEtapes(fs, 'entretien', etapes, maintenantDate, { suivi, curseurs }).catch(

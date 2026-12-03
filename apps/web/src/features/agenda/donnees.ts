@@ -35,6 +35,7 @@ import {
   Timestamp,
   where,
   type UpdateData,
+  type WriteBatch,
 } from 'firebase/firestore';
 import { useMemo } from 'react';
 import { toast } from 'sonner';
@@ -54,6 +55,7 @@ import {
   validerLot,
 } from '@/lib/firestore';
 
+import { creneauALiberer, rendezVousAAnnuler } from './logique/annulation';
 import type { Occupation } from './logique/conflits';
 import { formaterDateHeureFuseau, fuseauEffectif } from './logique/fuseau';
 
@@ -439,19 +441,73 @@ export function pointerRendezVous(
   statut: StatutRendezVous,
   ctx: { acteur: Acteur; peut: (c: Capacite, contexte?: ContextePermission) => boolean; fuseau: string },
 ): void {
-  const creneauId = statut === 'annule' && rdv.statut !== 'annule' ? rdv.creneauId : undefined;
-  if (creneauId) {
-    // Lecture préalable (cache si hors-ligne) : un lot qui libérerait un créneau déjà libéré serait
-    // refusé en entier, annulation comprise.
-    void getDoc(refs.creneau(creneauId))
-      .then((snap) => {
-        const c = snap.exists() ? snap.data() : null;
-        return c && c.statut === 'reserve' && c.rendezVousId === rdv.id ? c.id : null;
-      })
-      .catch(() => null)
-      .then((id) => ecrirePointage(rdv, statut, ctx, id));
+  if (statut === 'annule' && rdv.statut !== 'annule' && rdv.creneauId) {
+    void lireCreneauALiberer(rdv).then((id) => ecrirePointage(rdv, statut, ctx, id));
   } else {
     ecrirePointage(rdv, statut, ctx, null);
+  }
+}
+
+/**
+ * Créneau à libérer avec l'annulation de ce rendez-vous (Q-21), ou `null`. Lecture préalable (cache si
+ * hors-ligne) : un lot qui libérerait un créneau déjà libéré serait refusé en entier, annulation comprise.
+ */
+export async function lireCreneauALiberer(
+  rdv: Pick<RendezVousAvecId, 'id' | 'creneauId'>,
+): Promise<string | null> {
+  if (!rdv.creneauId) return null;
+  try {
+    const snap = await getDoc(refs.creneau(rdv.creneauId));
+    return creneauALiberer(snap.exists() ? snap.data() : null, rdv.id);
+  } catch {
+    return null;
+  }
+}
+
+/** Ajoute à `lot` la libération d'un créneau réservé (seule forme permise : avec l'annulation du rendez-vous). */
+function libererCreneauDansLot(lot: WriteBatch, creneauId: string, uid: string): void {
+  modifierDocument(
+    refs.creneau(creneauId),
+    { statut: 'libre', rendezVousId: deleteField(), ...champsModification(uid) },
+    { lot },
+  );
+}
+
+/** Rendez-vous à annuler, avec le créneau réservé à libérer dans le même lot. */
+export interface AnnulationRendezVous {
+  rdv: RendezVousAvecId;
+  creneauId: string | null;
+}
+
+/**
+ * Rendez-vous à venir (planifiés ou confirmés) d'un dossier, avec leur créneau à libérer : lecture
+ * ponctuelle (cache si hors-ligne), même forme de requête que `useRendezVousDossier`.
+ * @throws {FirestoreError} si la requête est refusée (rôle sans lecture de ces rendez-vous).
+ */
+export async function chargerAnnulationsDossier(
+  dossierId: string,
+  maintenant = new Date(),
+): Promise<AnnulationRendezVous[]> {
+  const res = await getDocs(query(refs.rendezVous(), where('dossierId', '==', dossierId), orderBy('debut')));
+  const aAnnuler = rendezVousAAnnuler(
+    res.docs.map((d) => d.data()),
+    maintenant,
+  );
+  return Promise.all(aAnnuler.map(async (rdv) => ({ rdv, creneauId: await lireCreneauALiberer(rdv) })));
+}
+
+/**
+ * Ajoute à `lot` l'annulation de ces rendez-vous et la libération de leurs créneaux (sans journal : à
+ * l'appelant de journaliser l'opération d'ensemble dans le même lot).
+ */
+export function annulerRendezVousDansLot(
+  lot: WriteBatch,
+  annulations: readonly AnnulationRendezVous[],
+  uid: string,
+): void {
+  for (const { rdv, creneauId } of annulations) {
+    modifierDocument(refs.unRendezVous(rdv.id), { statut: 'annule', ...champsModification(uid) }, { lot });
+    if (creneauId) libererCreneauDansLot(lot, creneauId, uid);
   }
 }
 
@@ -459,17 +515,11 @@ function ecrirePointage(
   rdv: RendezVousAvecId,
   statut: StatutRendezVous,
   ctx: { acteur: Acteur; peut: (c: Capacite, contexte?: ContextePermission) => boolean; fuseau: string },
-  creneauALiberer: string | null,
+  creneauLibere: string | null,
 ): void {
   const lot = nouveauLot();
   modifierDocument(refs.unRendezVous(rdv.id), { statut, ...champsModification(ctx.acteur.uid) }, { lot });
-  if (creneauALiberer) {
-    modifierDocument(
-      refs.creneau(creneauALiberer),
-      { statut: 'libre', rendezVousId: deleteField(), ...champsModification(ctx.acteur.uid) },
-      { lot },
-    );
-  }
+  if (creneauLibere) libererCreneauDansLot(lot, creneauLibere, ctx.acteur.uid);
   journaliser(
     {
       action: 'modification',

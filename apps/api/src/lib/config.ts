@@ -3,6 +3,7 @@
  */
 import {
   DEFAUT_CONFIG_ARI,
+  FOURNISSEURS_ARI,
   DEFAUT_CONFIG_ORGANISME,
   DEFAUT_CONFIG_PORTAIL,
   DEFAUT_CONFIG_SECURITE,
@@ -11,10 +12,11 @@ import {
   type ConfigOrganismeSaisie,
   type ConfigPortailSaisie,
   type ConfigSecuriteSaisie,
+  type FournisseurAri,
   type NomConfig,
 } from '@diane/shared';
 
-import type { DocFs, Firestore, TransactionFs } from './firestore';
+import { HorodatageFs, type DocFs, type Firestore, type TransactionFs } from './firestore';
 
 export interface Configs {
   portail: ConfigPortailSaisie;
@@ -84,6 +86,7 @@ export function fusionnerAri(brut: unknown): ConfigAriSaisie {
   const d = DEFAUT_CONFIG_ARI;
   const a = objet(o.audiences);
   const b = (v: unknown, defaut: boolean): boolean => (typeof v === 'boolean' ? v : defaut);
+  const acceptation = acceptationExterne(o.acceptationExterne);
   return {
     actif: b(o.actif, d.actif),
     fournisseur: (typeof o.fournisseur === 'string'
@@ -101,9 +104,25 @@ export function fusionnerAri(brut: unknown): ConfigAriSaisie {
       typeof o.quotaJournalierParUtilisateur === 'number'
         ? o.quotaJournalierParUtilisateur
         : d.quotaJournalierParUtilisateur,
-    // S-11 : absent ⇒ refus des fournisseurs externes (valeur la plus restrictive).
-    fournisseurExterneAccepte: o.fournisseurExterneAccepte === true,
+    // S-11 / N-14 : acceptation liée à un fournisseur ; absente, mal formée, ou ancien booléen
+    // `fournisseurExterneAccepte` ⇒ aucune acceptation (valeur la plus restrictive).
+    ...(acceptation ? { acceptationExterne: acceptation } : {}),
   };
+}
+
+/** Acceptation d'un fournisseur externe d'Ari, si elle est bien formée (N-14). */
+function acceptationExterne(v: unknown): ConfigAriSaisie['acceptationExterne'] {
+  const a = objet(v);
+  if (
+    typeof a.fournisseur !== 'string' ||
+    !(FOURNISSEURS_ARI as readonly string[]).includes(a.fournisseur) ||
+    typeof a.par !== 'string' ||
+    !a.par ||
+    !(a.le instanceof HorodatageFs)
+  ) {
+    return undefined;
+  }
+  return { fournisseur: a.fournisseur as FournisseurAri, le: a.le, par: a.par };
 }
 
 const FUSIONS: { [K in NomConfig]: (b: unknown) => Configs[K] } = {
@@ -136,4 +155,39 @@ export async function lireConfigs<K extends NomConfig>(
   for (const n of noms)
     (configs as Record<string, unknown>)[n] = configDepuisDoc(n, docs.get(cheminConfig(n)));
   return { configs, docs };
+}
+
+// ---------------------------------------------------------------------------
+// Configuration publique en cache (N-07)
+// ---------------------------------------------------------------------------
+
+/** Durée de vie du cache en mémoire de `config/portail` et `config/organisme` (par isolat). */
+export const DUREE_CACHE_CONFIG_PUBLIQUE_S = 60;
+
+let cachePublic: {
+  expire: number;
+  valeur: Promise<Pick<Configs, 'portail' | 'organisme'>>;
+} | null = null;
+
+/** Vide le cache (tests, ou après une modification de la configuration par cet isolat). */
+export function viderCacheConfigPublique(): void {
+  cachePublic = null;
+}
+
+/**
+ * `config/portail` et `config/organisme`, lus au plus une fois par `DUREE_CACHE_CONFIG_PUBLIQUE_S` et par
+ * isolat (N-07) : une requête anonyme (page publique, inscription) ne coûte plus de lecture Firestore.
+ * Une modification met donc jusqu'à 60 s à s'appliquer dans les autres isolats.
+ */
+export function lireConfigPubliqueEnCache(fs: Firestore): Promise<Pick<Configs, 'portail' | 'organisme'>> {
+  const maintenant = Date.now();
+  if (cachePublic && cachePublic.expire > maintenant) return cachePublic.valeur;
+  const valeur = lireConfigs(fs, ['portail', 'organisme']).then(({ configs }) => configs);
+  const entree = { expire: maintenant + DUREE_CACHE_CONFIG_PUBLIQUE_S * 1000, valeur };
+  cachePublic = entree;
+  // Échec de lecture : rien n'est conservé (la requête suivante réessaie).
+  valeur.catch(() => {
+    if (cachePublic === entree) cachePublic = null;
+  });
+  return valeur;
 }

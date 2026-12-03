@@ -96,3 +96,25 @@ Le défaut « navigation côté client en 404 », noté en début de recette, ve
 - accueil sans bouton de fusion ;
 - émetteur « Personne accompagnée (portail) » ;
 - agenda sans débordement à 375 px.
+
+## Recette des correctifs du contre-audit (3 décembre 2026)
+
+Rejouée dans le navigateur intégré, sur émulateurs locaux seulement, après les correctifs N-01 à N-16. Aucun défaut
+d'intégration trouvé ; les écritures ont été contrôlées dans l'émulateur Firestore, pas seulement à l'écran.
+
+- Sans connexion : pages de connexion et d'inscription chargées par `GET /api/public/config`, aucune lecture
+  Firestore avant la connexion.
+- Personnel (intervenant, accueil, administrateur, super administrateur) : navigation sans erreur de console.
+- Consentement : enregistrement avec et sans échéance, retrait, réenregistrement ; le résumé cite sa pièce.
+- Équipe : ajout puis retrait de deux membres d'un coup.
+- Accès au portail : adresse de la fiche verrouillée ; explication quand la fiche n'a pas de courriel.
+- Portail : réservation, dépôt d'une pièce, message, téléchargement des données.
+- Auto-inscription : bascule réservée au super administrateur ; pré-demande bloquée jusqu'à la confirmation du
+  courriel ; réservation depuis le pré-dossier.
+- Pré-dossiers : validation (compte rattaché), fusion (compte non rattaché, messages non repris, rendez-vous annulé,
+  créneau libéré), refus (rendez-vous annulé, créneau libéré).
+- Plan, notes confidentielles, dépôt refusé sur un dossier clos (409), acceptation du fournisseur externe d'Ari.
+
+Non vérifié : l'envoi réel du lien de définition du mot de passe (l'émulateur ne distribue pas de courriel), le
+service worker, et tout comportement en production.
+

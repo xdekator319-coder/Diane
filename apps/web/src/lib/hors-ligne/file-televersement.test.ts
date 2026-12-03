@@ -204,6 +204,37 @@ describe('format de stockage', () => {
   });
 });
 
+describe('erreurs définitives N-11', () => {
+  it.each([
+    ['conflit', 'Ce dossier est clos.', 'Ce dossier est clos. Retirez ce fichier de la file'],
+    ['quota_depasse', 'Plafond atteint.', 'Plafond atteint. Relancez l’envoi demain.'],
+  ])('%s : bloqué dès le premier échec, sans reprise automatique', (code, message, attendu) => {
+    const r = mod.classerErreurTeleversement(new api.ErreurApi(code, message), 1);
+    expect(r.bloque).toBe(true);
+    expect(r.interrompre).toBe(false);
+    expect(r.message.startsWith(attendu)).toBe(true);
+  });
+
+  it('un échec transitoire reste repris automatiquement', () => {
+    expect(mod.classerErreurTeleversement(new api.ErreurApi('service_indisponible'), 3).bloque).toBe(false);
+  });
+
+  it('un élément refusé pour dossier clos n’est plus renvoyé par les vidages automatiques', async () => {
+    await mod.mettreEnFileTeleversement({
+      dossierId: 'd1',
+      documentId: 'a',
+      blob: fichier('A'),
+      nom: 'a.pdf',
+    });
+    reseau.onLine = true;
+    api.televerserFichier.mockRejectedValue(new api.ErreurApi('conflit', 'Ce dossier est clos.'));
+    await mod.viderFileTeleversement();
+    await mod.viderFileTeleversement();
+    expect(api.televerserFichier).toHaveBeenCalledTimes(1);
+    expect(stockes()[0]).toMatchObject({ bloque: true, tentatives: 1 });
+  });
+});
+
 describe('relance pendant un vidage', () => {
   it('enchaîne une repasse incluant l’élément relancé dès la fin du vidage courant', async () => {
     await mod.mettreEnFileTeleversement({

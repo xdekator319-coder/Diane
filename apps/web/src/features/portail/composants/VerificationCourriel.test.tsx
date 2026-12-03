@@ -31,7 +31,12 @@ vi.mock('@/lib/auth', () => ({
   useAuth: () => ({ utilisateurFirebase: utilisateur }),
 }));
 
-import { VerificationCourriel } from './VerificationCourriel';
+import { useCourrielConfirme, VerificationCourriel } from './VerificationCourriel';
+
+/** Écran qui attend la confirmation (pré-demande, réservation). */
+function Attente() {
+  return <p>{useCourrielConfirme() ? 'envoi possible' : 'envoi bloqué'}</p>;
+}
 
 describe('VerificationCourriel', () => {
   beforeEach(() => {
@@ -95,5 +100,25 @@ describe('VerificationCourriel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Renvoyer le courriel' }));
     expect(await screen.findByText('Courriel envoyé.')).toBeInTheDocument();
     expect(envoyer).toHaveBeenCalledTimes(3);
+  });
+
+  it('N-03 : la confirmation constatée débloque les autres écrans de la page', async () => {
+    const c = compte('u4', false);
+    c.reload = () => {
+      c.emailVerified = true;
+      return Promise.resolve();
+    };
+    utilisateur = c;
+    render(
+      <>
+        <VerificationCourriel message="Vous devrez confirmer votre adresse avant d’envoyer." />
+        <Attente />
+      </>,
+    );
+    expect(screen.getByText('envoi bloqué')).toBeInTheDocument();
+    expect(screen.getByText('Vous devrez confirmer votre adresse avant d’envoyer.')).toBeInTheDocument();
+    await waitFor(() => expect(envoyer).toHaveBeenCalledTimes(1));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await screen.findByText('envoi possible')).toBeInTheDocument();
   });
 });

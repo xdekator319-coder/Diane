@@ -167,7 +167,7 @@ describe('POST /api/portail/pre-demande', () => {
   });
 
   it('crée le pré-dossier ; le doublon est consigné mais jamais renvoyé', async () => {
-    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire' });
+    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire', courrielVerifie: true });
     const res = await app.request('/api/portail/pre-demande', requeteJson('POST', jeton, demande), env);
     expect(res.status).toBe(201);
     const texte = await res.text();
@@ -206,6 +206,13 @@ describe('POST /api/portail/pre-demande', () => {
     conforme(consentementSchema, sim.collection(`dossiers/${id}/consentements`)[0]!);
     conforme(controleDoublonsSchema, `dossiers/${id}/interne/controle`);
 
+    // N-09 : le résumé de consentement référence la pièce qui le fonde.
+    const pieceConsentement = sim.collection(`dossiers/${id}/consentements`)[0]!.split('/').pop();
+    expect(sim.lire(`dossiers/${id}`)?.consentement).toMatchObject({
+      statut: 'valide',
+      pieceId: pieceConsentement,
+    });
+
     const destinataires = sim
       .collection('notifications')
       .map((c) => sim.lire(c)!.destinataireId)
@@ -217,13 +224,34 @@ describe('POST /api/portail/pre-demande', () => {
     expect(res2.status).toBe(409);
   });
 
+  it('S-27 : notifications plafonnées par pré-demande, l’accueil en premier', async () => {
+    for (let i = 0; i < 12; i++) sim.utilisateur(`acc-n${i}`, { role: 'accueil' });
+    sim.utilisateur('adm1', { role: 'admin' });
+    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire', courrielVerifie: true });
+    const res = await app.request('/api/portail/pre-demande', requeteJson('POST', jeton, demande), env);
+    expect(res.status).toBe(201);
+    const roles = sim
+      .collection('notifications')
+      .map((c) => sim.lire(`utilisateurs/${String(sim.lire(c)!.destinataireId)}`)?.role);
+    expect(roles).toHaveLength(10);
+    expect(roles.every((r) => r === 'accueil')).toBe(true);
+  });
+
+  it('S-27 : adresse non vérifiée → 403, rien n’est créé', async () => {
+    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire', courrielVerifie: false });
+    const res = await app.request('/api/portail/pre-demande', requeteJson('POST', jeton, demande), env);
+    expect(res.status).toBe(403);
+    expect(sim.collection('dossiers')).toHaveLength(1);
+    expect(sim.collection('notifications')).toHaveLength(0);
+  });
+
   it('refusée au personnel et si le module est désactivé', async () => {
     const jetonAcc = await jetonId({ uid: 'acc1', role: 'accueil', totp: true });
     expect(
       (await app.request('/api/portail/pre-demande', requeteJson('POST', jetonAcc, demande), env)).status,
     ).toBe(403);
     sim.poser('config/portail', { modules: DEFAUT_CONFIG_PORTAIL.modules });
-    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire' });
+    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire', courrielVerifie: true });
     const res = await app.request('/api/portail/pre-demande', requeteJson('POST', jeton, demande), env);
     expect(res.status).toBe(403);
     expect(sim.lire('utilisateurs/ben1')?.dossierId).toBeUndefined();
@@ -323,6 +351,32 @@ describe('réservations en ligne', () => {
       fin: new Date(Date.now() + 6 * H),
     });
     expect((await annuler('ben1', 'bientot')).status).toBe(409);
+  });
+
+  it('N-03 : réservation refusée pour un dossier en attente, refusé, clos ou archivé', async () => {
+    for (const statut of ['en_attente', 'refuse', 'clos', 'archive']) {
+      sim.poser('dossiers/d-ben1', { ...sim.lire('dossiers/d-ben1')!, statut });
+      const r = await reserver('ben1', 'c1');
+      expect(r.status, statut).toBe(403);
+      expect(sim.lire('creneaux/c1')?.statut).toBe('libre');
+    }
+    expect(sim.collection('rendezVous')).toHaveLength(0);
+  });
+
+  it('N-03 : pré-dossier → réservation permise seulement si l’adresse du compte est vérifiée', async () => {
+    sim.poser('dossiers/d-ben1', { ...sim.lire('dossiers/d-ben1')!, statut: 'pre_dossier' });
+    const avec = async (courrielVerifie: boolean) =>
+      app.request(
+        '/api/portail/reservations',
+        requeteJson('POST', await jetonId({ uid: 'ben1', role: 'beneficiaire', courrielVerifie }), {
+          creneauId: 'c1',
+        }),
+        env,
+      );
+    expect((await avec(false)).status).toBe(403);
+    expect(sim.lire('creneaux/c1')?.statut).toBe('libre');
+    expect((await avec(true)).status).toBe(201);
+    expect(sim.lire('creneaux/c1')?.statut).toBe('reserve');
   });
 
   it('créneau trop proche → 409 creneau_indisponible', async () => {

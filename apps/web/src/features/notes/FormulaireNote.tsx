@@ -35,7 +35,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { useAuth } from '@/lib/auth';
+import { nomCompletProfil, useAuth } from '@/lib/auth';
 import { versDate } from '@/lib/dates';
 import { estEnLigne } from '@/lib/hors-ligne';
 import { cn } from '@/lib/utils';
@@ -175,7 +175,7 @@ export function FormulaireNote({
       toast.error('Vous n’êtes pas autorisé·e à écrire des notes dans ce dossier.');
       return;
     }
-    const nom = profil ? `${profil.prenom} ${profil.nom}`.trim() : '';
+    const nom = nomCompletProfil(profil);
     const id = creerNote({
       dossier,
       saisie,

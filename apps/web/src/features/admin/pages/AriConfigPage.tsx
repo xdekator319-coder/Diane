@@ -3,7 +3,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   AUDIENCES_ARI,
-  configAriSaisieSchema,
   FOURNISSEURS_ARI,
   LIBELLES_AUDIENCE_ARI,
   LIBELLES_FOURNISSEUR_ARI,
@@ -17,7 +16,14 @@ import { useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 
-import { AccesRefuse, EnTetePage, useConfirmation } from '@/components/commun';
+import {
+  AccesRefuse,
+  DateRelative,
+  EnTetePage,
+  nomMembre,
+  useConfirmation,
+  useMembresEquipe,
+} from '@/components/commun';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -42,15 +48,15 @@ import { DerniereModification, EtatConfig, cleVersion, useConfigAdmin } from '..
 import { enregistrerConfig, lireStatutAri, messageErreur } from '../donnees';
 import {
   ariEffective,
+  corpsConfigAri,
   disponibiliteFournisseurs,
+  etatAcceptationAri,
+  FOURNISSEURS_ARI_EXTERNES as FOURNISSEURS_EXTERNES,
   PREREQUIS_FOURNISSEUR,
   type DisponibiliteFournisseur,
 } from '../logique/configuration';
 
 const FIL = [{ libelle: 'Administration' }, { libelle: 'Assistante Ari' }];
-
-/** Fournisseurs qui envoient les requêtes à un tiers hors de Cloudflare. */
-const FOURNISSEURS_EXTERNES: readonly FournisseurAri[] = ['gemini', 'anthropic'];
 
 type EtatStatut =
   { etat: 'chargement' } | { etat: 'ok'; statut: ReponseStatutAri } | { etat: 'erreur'; message: string };
@@ -88,7 +94,31 @@ function schemaFormulaire(dispo: Record<FournisseurAri, DisponibiliteFournisseur
 type Valeurs = z.infer<ReturnType<typeof schemaFormulaire>>;
 
 function versFormulaire(c: ConfigAriSaisie): Valeurs {
-  return { ...c, modele: c.modele ?? '' };
+  const { acceptationExterne: _a, ...reste } = c;
+  return { ...reste, modele: c.modele ?? '' };
+}
+
+/** Qui a accepté quel fournisseur externe, et quand (N-14) ; signale une acceptation devenue caduque. */
+function AcceptationExterne({
+  acceptation,
+  fournisseur,
+}: {
+  acceptation: ConfigAriSaisie['acceptationExterne'];
+  fournisseur: FournisseurAri;
+}) {
+  const { parUid } = useMembresEquipe();
+  if (!acceptation) return null;
+  const auteur = parUid.get(acceptation.par);
+  const caduque = acceptation.fournisseur !== fournisseur;
+  return (
+    <p className="text-muted-foreground text-sm" data-testid="acceptation-externe">
+      Transfert vers {LIBELLES_FOURNISSEUR_ARI[acceptation.fournisseur]} accepté{' '}
+      <DateRelative valeur={acceptation.le} />
+      {auteur ? ` par ${nomMembre(auteur)}` : ''}.
+      {caduque &&
+        ' Cette acceptation ne vaut que pour ce fournisseur : elle deviendra caduque si vous enregistrez un autre choix.'}
+    </p>
+  );
 }
 
 function FormulaireAri({
@@ -110,22 +140,18 @@ function FormulaireAri({
   const actif = useWatch({ control: form.control, name: 'actif' });
   const fournisseur = useWatch({ control: form.control, name: 'fournisseur' });
   const disponibiliteConnue = Object.values(dispo).every((d) => d !== 'inconnue');
-  /** Fournisseur externe enregistré sans acceptation explicite : l'API utilise Workers AI à la place (S-34). */
-  const aAccepter =
-    actif && FOURNISSEURS_EXTERNES.includes(fournisseur) && initial.fournisseurExterneAccepte !== true;
+  /**
+   * Fournisseur externe sans acceptation pour CE fournisseur (absente, ou donnée pour un autre : caduque) :
+   * l'API utilise Workers AI à la place (S-34, N-14).
+   */
+  const aAccepter = actif && etatAcceptationAri(initial.acceptationExterne, fournisseur) === 'a_accepter';
 
   const soumettre = form.handleSubmit(async (v) => {
-    const externe = FOURNISSEURS_EXTERNES.includes(v.fournisseur);
-    // S-34 : un fournisseur externe n'est utilisé par l'API qu'après acceptation explicite (cette confirmation).
-    const config = configAriSaisieSchema.parse({
-      ...v,
-      modele: v.modele || undefined,
-      fournisseurExterneAccepte: externe,
-    });
+    // S-34 / N-14 : un fournisseur externe n'est utilisé par l'API qu'après acceptation explicite (cette
+    // confirmation), enregistrée par le serveur pour ce fournisseur (qui, quand).
     const versExterne =
-      config.actif &&
-      externe &&
-      (config.fournisseur !== initial.fournisseur || initial.fournisseurExterneAccepte !== true);
+      v.actif && etatAcceptationAri(initial.acceptationExterne, v.fournisseur) === 'a_accepter';
+    const config = corpsConfigAri(v, versExterne);
     const ouvreContexte = config.contexteDossier && !initial.contexteDossier;
     if (versExterne || ouvreContexte) {
       const ok = await confirmer({
@@ -292,11 +318,15 @@ function FormulaireAri({
               <Alert>
                 <InfoIcon aria-hidden />
                 <AlertDescription>
-                  Ce fournisseur externe n’a pas encore été accepté : Ari utilise Workers AI tant que vous
-                  n’enregistrez pas en confirmant le transfert des données.
+                  {initial.acceptationExterne
+                    ? 'L’acceptation enregistrée vise un autre fournisseur : elle ne vaut pas pour celui-ci. '
+                    : 'Ce fournisseur externe n’a pas encore été accepté. '}
+                  Ari utilise Workers AI tant que vous n’enregistrez pas en confirmant le transfert des
+                  données.
                 </AlertDescription>
               </Alert>
             )}
+            <AcceptationExterne acceptation={initial.acceptationExterne} fournisseur={fournisseur} />
             <FormField
               control={form.control}
               name="modele"

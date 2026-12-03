@@ -7,6 +7,11 @@
  *
  * Contrôle d'accès : le document de métadonnées est relu AVEC LE JETON DE L'APPELANT (les règles Firestore
  * décident ; illisible → 404), puis les droits sont revérifiés avec `peut()` (défense en profondeur).
+ *
+ * Téléversement (N-11) : refusé sur un dossier clos, refusé ou archivé ; plafonds quotidiens par dossier
+ * (nombre de fichiers et volume, plus stricts pour la personne elle-même sur un pré-dossier). Le compteur
+ * `limites/depot-fichiers_{dossier}_{jour}` est lu avec le contexte (même sous-requête) et incrémenté dans
+ * le commit des métadonnées (aucune sous-requête de plus).
  */
 import {
   assainirNomFichier,
@@ -16,8 +21,10 @@ import {
   estPersonnel,
   parametresFichierSchema,
   peut,
+  plafondsDepotFichiers,
   requeteTelechargementFichierSchema,
   reponseTeleversementSchema,
+  STATUTS_DOSSIER_SANS_DEPOT,
   TAILLE_MAX_FICHIER,
   TYPES_MIME_APERCU,
   verifierOctetsMagiques,
@@ -33,7 +40,15 @@ import { authentifier } from '../lib/auth';
 import { cheminConfig, configDepuisDoc } from '../lib/config';
 import { contexteDossier, dossierDepuisDoc, type DossierServeur } from '../lib/dossiers';
 import { ErreurHttp } from '../lib/erreurs';
-import { ErreurFirestore, HEURE_SERVEUR, SUPPRIMER, type DocFs, type Firestore } from '../lib/firestore';
+import {
+  ErreurFirestore,
+  HEURE_SERVEUR,
+  HorodatageFs,
+  incrementer,
+  SUPPRIMER,
+  type DocFs,
+  type Firestore,
+} from '../lib/firestore';
 import { firestoreServeur } from '../lib/services';
 import { lireFluxBorne, lireParametres, lireRequete } from '../lib/validation';
 
@@ -69,18 +84,27 @@ interface ContexteFichier {
     origine: 'equipe' | 'portail';
   };
   portailDepot: boolean;
+  /** Documents supplémentaires lus dans la même sous-requête. */
+  autres: Map<string, DocFs | null>;
 }
+
+const JOUR_MS = 86_400_000;
+
+/** Compteur quotidien (jour UTC) des dépôts d'un dossier (N-11). */
+export const cheminCompteurDepots = (dossierId: string, jour: number): string =>
+  `limites/depot-fichiers_${dossierId}_${jour}`;
 
 async function chargerContexte(
   c: Context<AppEnv>,
   dossierId: string,
   documentId: string,
+  autres: readonly string[] = [],
 ): Promise<ContexteFichier> {
   const fs = firestoreServeur(c.env);
   const chemin = `dossiers/${dossierId}/documents/${documentId}`;
   const [meta, docs] = await Promise.all([
     lireCommeAppelant(fs, c.var.jetonIdentite, chemin),
-    fs.lireLot([`dossiers/${dossierId}`, cheminConfig('portail')]),
+    fs.lireLot([`dossiers/${dossierId}`, cheminConfig('portail'), ...autres]),
   ]);
   const docDossier = docs.get(`dossiers/${dossierId}`);
   if (!meta || !docDossier) throw introuvable();
@@ -98,6 +122,7 @@ async function chargerContexte(
       origine: m.origine === 'equipe' ? 'equipe' : 'portail',
     },
     portailDepot: portail.modules.depotPieces.actif,
+    autres: docs,
   };
 }
 
@@ -143,8 +168,32 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
   const longueurAnnoncee = Number(c.req.header('content-length') ?? '0');
   if (longueurAnnoncee > TAILLE_MAX_FICHIER) throw new ErreurHttp('fichier_trop_volumineux');
 
-  const x = await chargerContexte(c, dossierId, documentId);
+  const jour = Math.floor(Date.now() / JOUR_MS);
+  const cheminCompteur = cheminCompteurDepots(dossierId, jour);
+  const x = await chargerContexte(c, dossierId, documentId, [cheminCompteur]);
   if (!peutEcrireFichier(acteur, x)) throw new ErreurHttp('acces_refuse');
+
+  // N-11 : plus aucun dépôt sur un dossier fermé.
+  if ((STATUTS_DOSSIER_SANS_DEPOT as readonly string[]).includes(x.dossier.statut)) {
+    throw new ErreurHttp(
+      'conflit',
+      'Ce dossier est clos, refusé ou archivé : aucune pièce ne peut plus y être déposée.',
+    );
+  }
+  // N-11 : plafonds quotidiens par dossier (nombre avant la lecture du corps, volume après).
+  const plafonds = plafondsDepotFichiers({
+    parBeneficiaire: acteur.role === 'beneficiaire',
+    statutDossier: x.dossier.statut,
+  });
+  const compteur = x.autres.get(cheminCompteur)?.donnees;
+  const dejaFichiers = Number(compteur?.fichiers ?? 0) || 0;
+  const dejaOctets = Number(compteur?.octets ?? 0) || 0;
+  const quotaAtteint = () =>
+    new ErreurHttp(
+      'quota_depasse',
+      'Le nombre ou le volume de pièces déposées aujourd’hui pour ce dossier est atteint. Réessayez demain.',
+    );
+  if (dejaFichiers >= plafonds.fichiers) throw quotaAtteint();
 
   // Taille imposée PENDANT la lecture du flux (Content-Length peut être absent ou mensonger).
   const octets = await lireFluxBorne(
@@ -153,6 +202,7 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
     () => new ErreurHttp('fichier_trop_volumineux'),
   );
   if (octets.byteLength === 0) throw new ErreurHttp('requete_invalide', 'Le fichier est vide.');
+  if (dejaOctets + octets.byteLength > plafonds.octets) throw quotaAtteint();
   if (!verifierOctetsMagiques(octets.subarray(0, 8192), mime)) {
     throw new ErreurHttp('type_fichier_refuse', 'Le contenu du fichier ne correspond pas à son type.');
   }
@@ -187,6 +237,16 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
           modifiePar: acteur.uid,
         },
         precondition: { majLe: x.meta.majLe },
+      },
+      {
+        type: 'modifier',
+        chemin: cheminCompteur,
+        precondition: 'aucune',
+        champs: {
+          fichiers: incrementer(1),
+          octets: incrementer(octets.byteLength),
+          expireLe: HorodatageFs.depuisMs((jour + 1) * JOUR_MS + 3600_000),
+        },
       },
       ecritureAudit({
         acteur,

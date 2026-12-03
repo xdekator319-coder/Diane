@@ -274,7 +274,8 @@ describe('configuration du portail', () => {
   it('admin délégué (basculePortail) : seuls les drapeaux actif sont appliqués', async () => {
     const r = await appeler('PUT', '/api/admin/config/portail', 'adm-bascule', {
       modules: {
-        autoInscription: { actif: true, domaines: ['logement', 'insertion'], quotaMensuel: 9999 },
+        // Valeur inchangée (inactif) : les réglages fournis sont ignorés, sans refus.
+        autoInscription: { actif: false, domaines: ['logement', 'insertion'], quotaMensuel: 9999 },
         priseRdv: { actif: false },
       },
       autreChamp: 'ignoré',
@@ -282,11 +283,33 @@ describe('configuration du portail', () => {
     expect(r.status).toBe(200);
     const cfg = sim.lire('config/portail')!;
     const modules = cfg.modules as typeof DEFAUT_CONFIG_PORTAIL.modules;
-    expect(modules.autoInscription).toEqual({ actif: true, domaines: ['social'], quotaMensuel: 10 });
+    expect(modules.autoInscription).toEqual({ actif: false, domaines: ['social'], quotaMensuel: 10 });
     expect(modules.priseRdv.actif).toBe(false);
     expect(modules.depotPieces.actif).toBe(true);
     expect(cfg.autreChamp).toBeUndefined();
     expect(cfg.modifiePar).toBe('adm-bascule');
+  });
+
+  it('N-13 : la bascule de l’auto-inscription est réservée au super administrateur', async () => {
+    const avant = JSON.stringify(sim.lire('config/portail'));
+    const refus = await appeler('PUT', '/api/admin/config/portail', 'adm-bascule', {
+      modules: { autoInscription: { actif: true }, priseRdv: { actif: false } },
+    });
+    expect(refus.status).toBe(403);
+    expect(code(refus)).toBe('acces_refuse');
+    // Rien n'est écrit, pas même les autres modules du même envoi.
+    expect(JSON.stringify(sim.lire('config/portail'))).toBe(avant);
+    // Et la désactivation aussi.
+    sim.poser('config/portail', {
+      modules: {
+        ...DEFAUT_CONFIG_PORTAIL.modules,
+        autoInscription: { actif: true, domaines: [], quotaMensuel: null },
+      },
+    });
+    const r = await appeler('PUT', '/api/admin/config/portail', 'adm-bascule', {
+      modules: { autoInscription: { actif: false } },
+    });
+    expect(r.status).toBe(403);
   });
 
   it('superadmin : configuration complète', async () => {
@@ -299,5 +322,80 @@ describe('configuration du portail', () => {
     expect(r.status).toBe(200);
     const modules = sim.lire('config/portail')!.modules as typeof DEFAUT_CONFIG_PORTAIL.modules;
     expect(modules.autoInscription).toEqual({ actif: true, domaines: ['logement'], quotaMensuel: null });
+  });
+});
+
+describe('N-14 : acceptation du fournisseur externe d’Ari', () => {
+  const ari = (o: Record<string, unknown>) => ({ ...DEFAUT_CONFIG_ARI, actif: true, ...o });
+  const acceptation = () =>
+    sim.lire('config/ari')?.acceptationExterne as
+      { fournisseur: string; par: string; le: unknown } | undefined;
+  const dernierAudit = () =>
+    sim
+      .collection('audit')
+      .map((c) => sim.lire(c)!)
+      .filter((e) => (e.cible as { id?: string }).id === 'ari')
+      .map((e) => String(e.details))
+      .at(-1) ?? '';
+
+  it('enregistrée avec le fournisseur, l’heure et l’auteur ; conservée pour le même fournisseur', async () => {
+    expect(
+      (await appeler('PUT', '/api/admin/config/ari', 'sa1', ari({ fournisseur: 'anthropic' }))).status,
+    ).toBe(200);
+    expect(acceptation()).toBeUndefined();
+    expect(dernierAudit()).toContain('acceptation externe : absente');
+
+    await appeler(
+      'PUT',
+      '/api/admin/config/ari',
+      'sa1',
+      ari({ fournisseur: 'anthropic', accepterFournisseurExterne: true }),
+    );
+    expect(acceptation()).toMatchObject({ fournisseur: 'anthropic', par: 'sa1' });
+    expect(acceptation()?.le).toBeDefined();
+    expect(dernierAudit()).toMatch(/fournisseur : .* → .*Anthropic/);
+    expect(dernierAudit()).toContain('accordée (anthropic, par sa1)');
+
+    // Autre modification, même fournisseur, par un autre super administrateur : acceptation conservée.
+    await appeler('PUT', '/api/admin/config/ari', 'sa2', ari({ fournisseur: 'anthropic', modele: 'x' }));
+    expect(acceptation()).toMatchObject({ fournisseur: 'anthropic', par: 'sa1' });
+    expect(dernierAudit()).toContain('conservée');
+  });
+
+  it('caduque quand le fournisseur change ; jamais fournie par le client ; audit sans secret', async () => {
+    sim.poser(
+      'config/ari',
+      ari({
+        fournisseur: 'anthropic',
+        acceptationExterne: { fournisseur: 'anthropic', le: new Date(), par: 'sa1' },
+      }),
+    );
+    const r = await appeler('PUT', '/api/admin/config/ari', 'sa2', {
+      ...ari({ fournisseur: 'gemini' }),
+      acceptationExterne: { fournisseur: 'gemini', le: new Date().toISOString(), par: 'sa2' },
+    });
+    expect(r.status).toBe(200);
+    expect(acceptation()).toBeUndefined();
+    expect(dernierAudit()).toContain('caduque (changement de fournisseur : anthropic → gemini)');
+    expect(dernierAudit()).not.toMatch(/cle|key|secret/i);
+
+    await appeler(
+      'PUT',
+      '/api/admin/config/ari',
+      'sa2',
+      ari({ fournisseur: 'workers-ai', accepterFournisseurExterne: true }),
+    );
+    expect(acceptation()).toBeUndefined();
+  });
+
+  it('réservée au super administrateur', async () => {
+    const r = await appeler(
+      'PUT',
+      '/api/admin/config/ari',
+      'adm-max',
+      ari({ fournisseur: 'anthropic', accepterFournisseurExterne: true }),
+    );
+    expect(r.status).toBe(403);
+    expect(sim.lire('config/ari')).toBeNull();
   });
 });

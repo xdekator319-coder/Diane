@@ -171,6 +171,30 @@ describe('intergiciel authentifier()', () => {
     expect((await appeler(await jetonId({ uid: 'int1', role: 'intervenant', totp: true }))).status).toBe(200);
   });
 
+  it('N-10 : jetonsValidesApres présent mais qui n’est pas un horodatage → 401 jeton_invalide', async () => {
+    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire' });
+    for (const valeur of ['2020-01-01T00:00:00Z', 0, null, { seconds: 0 }]) {
+      sim.utilisateur('ben1', { role: 'beneficiaire', dossierId: 'd1', jetonsValidesApres: valeur });
+      expect(await appeler(jeton)).toEqual({ status: 401, code: 'jeton_invalide' });
+    }
+  });
+
+  it('S-10 : jeton émis avant jetonsValidesApres → 401 ; après → 200', async () => {
+    const jeton = await jetonId({ uid: 'ben1', role: 'beneficiaire' });
+    sim.utilisateur('ben1', {
+      role: 'beneficiaire',
+      dossierId: 'd1',
+      jetonsValidesApres: new Date(Date.now() + 60_000),
+    });
+    expect((await appeler(jeton)).code).toBe('jeton_invalide');
+    sim.utilisateur('ben1', {
+      role: 'beneficiaire',
+      dossierId: 'd1',
+      jetonsValidesApres: new Date(Date.now() - 3_600_000),
+    });
+    expect((await appeler(jeton)).status).toBe(200);
+  });
+
   it('rôle inconnu dans le profil → traité comme inactif', async () => {
     sim.utilisateur('bizarre', { role: 'pirate' });
     expect((await appeler(await jetonId({ uid: 'bizarre', role: 'pirate', totp: true }))).code).toBe(

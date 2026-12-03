@@ -6,6 +6,29 @@
 /** Taille maximale d'un fichier : 15 Mo. */
 export const TAILLE_MAX_FICHIER = 15 * 1024 * 1024;
 
+/**
+ * Plafonds quotidiens de téléversement par dossier (N-11), comptés sur une journée UTC, tous déposants
+ * confondus : nombre de fichiers et volume cumulé.
+ */
+export const PLAFOND_FICHIERS_JOUR_DOSSIER = 60;
+export const PLAFOND_OCTETS_JOUR_DOSSIER = 300 * 1024 * 1024;
+/** Plafonds plus stricts pour un dépôt par la personne elle-même sur un pré-dossier (non validé). */
+export const PLAFOND_FICHIERS_JOUR_PRE_DOSSIER = 10;
+export const PLAFOND_OCTETS_JOUR_PRE_DOSSIER = 40 * 1024 * 1024;
+
+/** Statuts de dossier sur lesquels aucun fichier ne peut plus être déposé (N-11). */
+export const STATUTS_DOSSIER_SANS_DEPOT = ['clos', 'refuse', 'archive'] as const;
+
+/** Plafonds applicables à un dépôt (le bénéficiaire sur son pré-dossier est le cas le plus strict). */
+export function plafondsDepotFichiers(o: { parBeneficiaire: boolean; statutDossier: string }): {
+  fichiers: number;
+  octets: number;
+} {
+  return o.parBeneficiaire && o.statutDossier === 'pre_dossier'
+    ? { fichiers: PLAFOND_FICHIERS_JOUR_PRE_DOSSIER, octets: PLAFOND_OCTETS_JOUR_PRE_DOSSIER }
+    : { fichiers: PLAFOND_FICHIERS_JOUR_DOSSIER, octets: PLAFOND_OCTETS_JOUR_DOSSIER };
+}
+
 export const TYPES_MIME_AUTORISES = [
   'application/pdf',
   'image/jpeg',

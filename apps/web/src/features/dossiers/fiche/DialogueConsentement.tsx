@@ -40,7 +40,7 @@ import { dateCivileAujourdhui, versTimestamp } from '@/lib/dates';
 import { mettreEnFileTeleversement } from '@/lib/hors-ligne';
 
 import { ChampCase, ChampDateCivile, ChampTexte } from './champs';
-import { enregistrerConsentement } from './donnees';
+import { enregistrerConsentement, nouvelIdConsentement } from './donnees';
 import {
   formulaireConsentementSchema,
   validiteParDefaut,
@@ -153,10 +153,13 @@ function FormulaireConsentement({
     const date = v.date === aujourdhui ? Timestamp.now() : versTimestamp(v.date);
     if (!date) return;
     const valideJusquau = vide(v.valideJusquau);
+    // N-09 : la pièce et le résumé sont écrits dans le même lot ; le résumé « valide » cite la pièce.
+    const consentementId = nouvelIdConsentement(dossier.id);
     const resume = resumeConsentement(
       [
         ...existants,
         {
+          id: consentementId,
           dateMs: date.toMillis(),
           // Créé à l'instant : postérieur à tous les recueils existants.
           creeMs: Number.MAX_SAFE_INTEGER,
@@ -171,6 +174,7 @@ function FormulaireConsentement({
     const { documentId } = enregistrerConsentement({
       dossier,
       uid,
+      consentementId,
       consentement: {
         versionTexte: versionConsentement,
         finalites: mentionsConsentement,

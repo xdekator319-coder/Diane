@@ -28,8 +28,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { appelApi } from '@/lib/api';
 import { formaterDate, formaterHeure, versDate } from '@/lib/dates';
 
-import { useCreneauxLibres } from '../hooks';
+import { useCreneauxLibres, usePortail } from '../hooks';
+import { etatAccesReservation } from '../logique/accesReservation';
 import { messageErreurPortail } from '../logique/erreurs';
+import { useCourrielConfirme, VerificationCourriel } from './VerificationCourriel';
 import { decrireLieu, regrouperCreneauxParJour } from '../logique/rendezVous';
 
 const JOURS_AFFICHES = 7;
@@ -38,19 +40,66 @@ function plage(c: Pick<Creneau, 'debut' | 'fin'>): string {
   return `${formaterHeure(versDate(c.debut))} à ${formaterHeure(versDate(c.fin))}`;
 }
 
+type ProprietesReservation = {
+  referentId: string | null;
+  categories?: readonly CategorieCreneau[];
+  onReserve?: (rendezVousId: string) => void;
+  /** Le rappel de confirmation du courriel est déjà affiché plus haut sur la page (accueil). */
+  rappelCourrielAilleurs?: boolean;
+};
+
+/**
+ * Réservation en ligne. Les créneaux ne sont écoutés que pour le titulaire d'un dossier « actif », ou
+ * d'un pré-dossier dont l'adresse courriel est confirmée (N-12, N-03) : dans les autres cas, la requête
+ * serait refusée par les règles ou la réservation par l'API.
+ */
+export function ReservationCreneaux({ rappelCourrielAilleurs, ...p }: ProprietesReservation) {
+  const { dossierId, dossier } = usePortail();
+  const courrielConfirme = useCourrielConfirme();
+  const etat = etatAccesReservation({
+    dossierId,
+    statut: dossier.donnees?.statut,
+    chargement: dossier.chargement,
+    courrielConfirme,
+  });
+
+  if (etat === 'chargement')
+    return <Chargement variante="lignes" lignes={3} libelle="Recherche des disponibilités…" />;
+  if (etat === 'courriel_a_confirmer') {
+    if (rappelCourrielAilleurs) {
+      return (
+        <Alert role="status">
+          <AlertTitle>Confirmez d’abord votre adresse courriel</AlertTitle>
+          <AlertDescription>
+            Ouvrez le lien reçu par courriel (voir le message plus haut), puis revenez ici : vous pourrez
+            alors choisir un rendez-vous.
+          </AlertDescription>
+        </Alert>
+      );
+    }
+    return (
+      <VerificationCourriel message="Vous pourrez choisir un rendez-vous en ligne dès que votre adresse sera confirmée." />
+    );
+  }
+  if (etat === 'indisponible') return <ReservationIndisponible />;
+  return <ListeCreneaux {...p} />;
+}
+
+function ReservationIndisponible() {
+  return (
+    <EtatVide
+      icone={CalendarXIcon}
+      titre="Réservation en ligne indisponible pour votre dossier"
+      description="Appelez-nous pour fixer un rendez-vous ensemble."
+    />
+  );
+}
+
 /**
  * Créneaux libres regroupés par jour et réservation en deux temps (choix, puis confirmation).
  * Le nom de l'intervenant·e n'est jamais affiché : seulement « votre intervenant·e » s'il s'agit du référent.
  */
-export function ReservationCreneaux({
-  referentId,
-  categories,
-  onReserve,
-}: {
-  referentId: string | null;
-  categories?: readonly CategorieCreneau[];
-  onReserve?: (rendezVousId: string) => void;
-}) {
+function ListeCreneaux({ referentId, categories, onReserve }: ProprietesReservation) {
   const creneaux = useCreneauxLibres(true);
   const [maintenant] = useState(() => Date.now());
   const jours = useMemo(
@@ -96,6 +145,8 @@ export function ReservationCreneaux({
 
   if (creneaux.chargement)
     return <Chargement variante="lignes" lignes={3} libelle="Recherche des disponibilités…" />;
+  // Statut du dossier changé entre-temps (clos, refusé…) : les règles refusent la lecture.
+  if (creneaux.accesRefuse) return <ReservationIndisponible />;
   if (creneaux.erreur) {
     return (
       <Alert variant="destructive">

@@ -371,7 +371,7 @@ describe('…/notes', () => {
   it('notes confidentielles : cercle (dont l’auteur), admin notes == 3, superadmin', () => {
     expect(peut(intervenant, 'note.lire', ctxConf)).toBe(true); // auteur
     const int3 = { uid: 'int3', role: 'intervenant', actif: true } as const;
-    // S-08 : du cercle ET de l'équipe actuelle (ou auteur).
+    // S-08 : du cercle ET de l'équipe actuelle.
     expect(
       peut(int3, 'note.lire', {
         ...ctxConf,
@@ -379,10 +379,10 @@ describe('…/notes', () => {
       }),
     ).toBe(true);
     expect(peut(int3, 'note.lire', ctxConf)).toBe(false); // cercle, hors équipe
-    // L'auteur retiré de l'équipe relit sa note.
+    // L'auteur retiré de l'équipe perd l'accès à sa propre note (aligné sur les règles Firestore).
     expect(
       peut(intervenant, 'note.lire', { ...ctxConf, dossier: { equipeIds: ['int3'], beneficiaireUid: null } }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       peut(autreIntervenant, 'note.lire', {
         ...ctxConf,

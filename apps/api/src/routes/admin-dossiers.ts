@@ -235,6 +235,8 @@ const CAPACITE_EXPORT: Record<Exclude<SousCollectionDossier, 'notes' | 'document
   foyer: 'dossier.lireBase',
   consentements: 'dossier.lireBase',
   evaluations: 'dossier.lireSensible',
+  // Bilans de clôture archivés à la réouverture (N-06) : lecture « sensible », comme dans les règles.
+  clotures: 'dossier.lireSensible',
   historique: 'dossier.lireSensible',
   objectifs: 'plan.lire',
   etapes: 'plan.lire',

@@ -10,12 +10,13 @@
  * personnelles → détection de détresse → audit (sans contenu) → flux.
  *
  * Sous-requêtes (plan gratuit, ≤ 50) : authentification 1-2, configurations + compteur 1, rafale 1,
- * quota 1, audit 1, fournisseur 1.
+ * quota 1, dossier du contexte relu avec le jeton de l'appelant 0-1, audit 1, fournisseur 1.
  */
 import {
   AUDIENCE_ARI_PAR_ROLE,
   FONCTIONS_ARI,
   formaterSse,
+  ID_SUR,
   LIMITES_ARI,
   messageRessourcesUrgence,
   peut,
@@ -37,6 +38,7 @@ import { ErreurHttp } from '../lib/erreurs';
 import { LIMITES, verifierLimite } from '../lib/limites';
 import { firestoreServeur } from '../lib/services';
 import { lireJson } from '../lib/validation';
+import { lireCommeAppelant } from '../routes/fichiers';
 import {
   choisirFournisseur,
   ErreurFournisseur,
@@ -178,6 +180,13 @@ export function creerRoutesAri(options: OptionsRoutesAri = {}) {
 
     // Audit : qui, audience, fonction, fournisseur, tailles — jamais le contenu.
     const caracteres = requete.messages.reduce((n, m) => n + m.contenu.length, 0);
+    // N-16 : le dossier n'est consigné que s'il est lisible par l'appelant (relu avec SON jeton : les
+    // règles décident) ; sinon l'entrée ne le mentionne pas (pas d'entrée d'audit forgée sur un dossier tiers).
+    let dossierAudit: string | undefined;
+    if (requete.dossierId && audience === 'intervenants' && ID_SUR.test(requete.dossierId)) {
+      const lisible = await lireCommeAppelant(fs, c.var.jetonIdentite, `dossiers/${requete.dossierId}`);
+      if (lisible) dossierAudit = requete.dossierId;
+    }
     await fs.ecrireLot([
       ecritureAudit({
         acteur,
@@ -185,7 +194,7 @@ export function creerRoutesAri(options: OptionsRoutesAri = {}) {
         cible: {
           type: 'ari',
           id: requete.fonction,
-          ...(requete.dossierId && audience === 'intervenants' ? { dossierId: requete.dossierId } : {}),
+          ...(dossierAudit ? { dossierId: dossierAudit } : {}),
         },
         details: [
           `audience=${audience}`,

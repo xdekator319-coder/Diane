@@ -129,6 +129,10 @@ export const ACTEURS = {
   benevole: { uid: 'benevole', role: 'benevole' },
   beneficiaire: { uid: 'benef', role: 'beneficiaire', mfa: false, dossierId: 'D1' },
   autreBeneficiaire: { uid: 'benef-autre', role: 'beneficiaire', mfa: false, dossierId: 'D2' },
+  /** Compte du portail lié au pré-dossier P1 (courriel du profil = `coordonnees.courriel` de P1). */
+  beneficiairePre: { uid: 'benef-pre', role: 'beneficiaire', mfa: false, dossierId: 'P1' },
+  /** Compte du portail auto-inscrit, sans dossier lié (`dossierId` absent). */
+  beneficiaireSansDossier: { uid: 'benef-sans', role: 'beneficiaire', mfa: false },
   /** Intervenant de l'équipe de D1 connecté SANS second facteur. */
   sans2fa: { uid: 'interv-equipe', role: 'intervenant', mfa: false },
   superadminSans2fa: { uid: 'superadmin', role: 'superadmin', mfa: false },
@@ -297,6 +301,7 @@ export async function amorcer(
         statut: 'pre_dossier',
         canal: 'portail',
         beneficiaireUid: 'benef-pre',
+        coordonnees: { telephones: [], sansDomicileFixe: false, courriel: 'benef-pre@exemple.test' },
       }),
     );
 

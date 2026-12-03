@@ -21,7 +21,7 @@ import { deleteField, orderBy, query, where } from 'firebase/firestore';
 import { useMemo } from 'react';
 
 import { notifier } from '@/features/notifications';
-import { appelApi, ErreurApi, televerserFichier } from '@/lib/api';
+import { appelApi, televerserFichier } from '@/lib/api';
 import { journaliser } from '@/lib/audit';
 import { useAuth } from '@/lib/auth';
 import {
@@ -36,6 +36,7 @@ import {
 } from '@/lib/firestore';
 import { estEnLigne, mettreEnFileTeleversement } from '@/lib/hors-ligne';
 
+import { differerEnvoi } from './logique/envoi';
 import { champsRefus, champsValidation, type ChampsDecision } from './logique/etats';
 import { debutEnvoi, finEnvoi } from './outils/suiviEnvois';
 
@@ -318,8 +319,7 @@ export async function envoyerFichierPiece(entree: {
       await televerserFichier(dossierId, documentId, fichier, nom);
       return 'envoye';
     } catch (e) {
-      if (e instanceof ErreurApi && (e.transitoire || e.code === 'conflit' || e.code === 'introuvable'))
-        return await enFile();
+      if (differerEnvoi(e)) return await enFile();
       throw e;
     }
   } finally {

@@ -27,6 +27,7 @@ import {
   ko,
   nouveauDocument,
   nouveauMessage,
+  nomProfil,
   ok,
   sansRegles,
   SOUS_EMULATEUR,
@@ -73,15 +74,17 @@ describe.skipIf(!SOUS_EMULATEUR)('plan, messagerie et modules du portail', () =>
       const db = bd(t.env, a);
       await ok(setDoc(doc(db, 'dossiers/D1/objectifs/n'), objectif(a)));
       await ok(updateDoc(doc(db, 'dossiers/D1/etapes/s1'), { statut: 'atteint', ...auditMaj(uidDe(a)) }));
-      await ok(
-        setDoc(doc(db, 'dossiers/D1/planRevisions/n'), {
-          date: serverTimestamp(),
-          commentaire: 'Révision',
-          instantane: { objectifs: [], etapes: [] },
-          par: uidDe(a),
-          parNom: 'X',
-        }),
-      );
+      const revision = (parNom: string) => ({
+        date: serverTimestamp(),
+        commentaire: 'Révision',
+        instantane: { objectifs: [], etapes: [] },
+        par: uidDe(a),
+        parNom,
+      });
+      // S-17 : `parNom` = « prénom nom » du profil, jamais un nom libre.
+      await ko(setDoc(doc(db, 'dossiers/D1/planRevisions/n'), revision('X')));
+      await ko(setDoc(doc(db, 'dossiers/D1/planRevisions/n'), revision(nomProfil('superadmin') + ' ')));
+      await ok(setDoc(doc(db, 'dossiers/D1/planRevisions/n'), revision(nomProfil(uidDe(a)))));
     });
 
     it('marqueur « demo » : document démo modifiable, marqueur jamais posé ni changé par un client', async () => {

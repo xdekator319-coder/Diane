@@ -173,12 +173,20 @@ describe('rappels : préférences, consentement, groupe, reprise', () => {
     expect(sim.courriels).toHaveLength(0);
   });
 
-  it('Q-02 : courriel aussi sans compte du portail ; notification au portail seulement si visible', async () => {
-    sim.poser('rendezVous/r1', rdvDans(20, { beneficiaireUid: 'ben1', visiblePortail: false }));
+  it('Q-02 : courriel aussi sans compte du portail', async () => {
+    sim.poser('rendezVous/r1', rdvDans(20));
     expect(await tacheHoraire(env)).toMatchObject({ rappels: 1, courriels: 1 });
+    expect(JSON.stringify(sim.courriels[0])).not.toContain('Salle');
+  });
+
+  it('N-08 : rendez-vous masqué au portail → ni courriel ni notification, mais marqué traité', async () => {
+    sim.poser('rendezVous/r1', rdvDans(20, { beneficiaireUid: 'ben1', visiblePortail: false }));
+    expect(await tacheHoraire(env)).toMatchObject({ rappels: 1, courriels: 0 });
+    expect(sim.courriels).toHaveLength(0);
     const notifs = sim.collection('notifications').map((c) => sim.lire(c)!);
     expect(notifs.filter((n) => n.type === 'rappel_rdv')).toHaveLength(0);
-    expect(JSON.stringify(sim.courriels[0])).not.toContain('Salle');
+    // Démasqué plus tard : les seuils déjà passés ne sont pas rattrapés (pas de rafale de rappels).
+    expect((sim.lire('rendezVous/r1')!.rappels as { envoyes: number[] }).envoyes.length).toBeGreaterThan(0);
   });
 
   it('Q-16 : participants d’un rendez-vous de groupe ; clé d’idempotence par destinataire', async () => {
@@ -335,5 +343,46 @@ describe('Q-01 : statistiques par agrégation et marqueur', () => {
 
     sim.poser('dossiers/d5', { numero: 'D-5', statut: 'actif', modifieLe: new Date(Date.now() + 1000) });
     expect((await tacheStatistiques(env)).statistiques).toBe(true);
+  });
+});
+
+describe('S-27 / N-16 : purge des comptes auto-inscrits sans dossier', () => {
+  const VIEUX = new Date(Date.now() - 40 * 24 * H);
+  const auto = (uid: string, profil: Record<string, unknown> = {}) =>
+    sim.utilisateur(uid, { role: 'beneficiaire', origine: 'auto_inscription', creeLe: VIEUX, ...profil });
+
+  it('supprime compte et profil abandonnés, et eux seuls ; audit écrit', async () => {
+    auto('a-vieux');
+    auto('a-recent', { creeLe: new Date(Date.now() - 5 * 24 * H) });
+    auto('a-dossier', { dossierId: 'pre9' });
+    auto('a-reference');
+    sim.poser('dossiers/d9', { numero: 'D-9', statut: 'actif', beneficiaireUid: 'a-reference' });
+    sim.utilisateur('ben-equipe', { role: 'beneficiaire', creeLe: VIEUX }); // créé par l'équipe
+    auto('a-perso', { role: 'intervenant' });
+    auto('a-sans-date', { creeLe: null });
+    const b = await tacheEntretien(env);
+    expect(b.erreurs).toEqual([]);
+    expect(b.comptesPurges).toBe(1);
+    expect(sim.comptes.has('a-vieux')).toBe(false);
+    expect(sim.lire('utilisateurs/a-vieux')).toBeNull();
+    for (const uid of ['a-recent', 'a-dossier', 'a-reference', 'ben-equipe', 'a-perso', 'a-sans-date']) {
+      expect(sim.comptes.has(uid), uid).toBe(true);
+      expect(sim.lire(`utilisateurs/${uid}`), uid).not.toBeNull();
+    }
+    const audit = sim.collection('audit').map((c) => sim.lire(c)!);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ action: 'suppression', cible: { type: 'utilisateur', id: 'a-vieux' } });
+    expect(sim.lire(CHEMIN_SUIVI)?.curseurs).toMatchObject({ comptesAutoInscrits: null });
+  });
+
+  it('borné par exécution, reprise au curseur ; compte d’authentification déjà absent toléré', async () => {
+    for (let i = 0; i < 4; i++) auto(`a${i}`);
+    sim.comptes.delete('a0');
+    const b1 = await tacheEntretien(env, { maxComptesPurges: 2 });
+    expect(b1.comptesPurges).toBe(2);
+    expect(sim.lire(CHEMIN_SUIVI)?.curseurs).toMatchObject({ comptesAutoInscrits: 'a1' });
+    const b2 = await tacheEntretien(env, { maxComptesPurges: 2 });
+    expect(b2.comptesPurges).toBe(2);
+    expect(sim.collection('utilisateurs')).toHaveLength(0);
   });
 });
