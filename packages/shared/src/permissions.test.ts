@@ -8,6 +8,7 @@ import {
   NIVEAUX_PERMISSION,
   peut,
   permissionsEffectives,
+  peutTraiterPreDossiers,
   type Acteur,
   type Capacite,
   type ContextePermission,
@@ -621,5 +622,25 @@ describe('portail et Ari', () => {
     const ariBenef = { ...ari, audiences: { ...ari.audiences, beneficiaires: true } };
     expect(peut(beneficiaire, 'ari.utiliser', { config: { ari: ariBenef } })).toBe(true);
     expect(peut(beneficiaire, 'ari.utiliser', { config: { ari: ariBenef, ...portailInactif } })).toBe(false);
+  });
+});
+
+describe('peutTraiterPreDossiers (page /pre-dossiers/, navigation, notifications)', () => {
+  const traite = (a: Acteur) => peutTraiterPreDossiers((c, ctx) => peut(a, c, ctx));
+
+  it('superadmin, accueil, admin aux droits étendus', () => {
+    expect(traite(superadmin)).toBe(true);
+    expect(traite(accueil)).toBe(true);
+    expect(traite(adminEtendu)).toBe(true);
+  });
+
+  it('jamais un intervenant (pré-dossier sans équipe), un bénévole, un bénéficiaire, un admin sans droit', () => {
+    expect(traite(intervenant)).toBe(false);
+    expect(traite(benevole)).toBe(false);
+    expect(traite(beneficiaire)).toBe(false);
+    expect(traite(adminSansDroit)).toBe(false);
+    expect(traite(adminRestreint)).toBe(false);
+    // Pilotage par les assignations sans lecture des dossiers : pas d'accès à la file.
+    expect(traite({ ...adminSansDroit, permissions: { ...aucune, assignations: 2 } })).toBe(false);
   });
 });

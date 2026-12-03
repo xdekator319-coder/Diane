@@ -6,7 +6,14 @@ import { ChevronsUpDownIcon, XIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useCollection } from '@/lib/firestore/hooks';
 import { refs } from '@/lib/firestore/refs';
@@ -71,7 +78,9 @@ export function SelecteurMembreEquipe(props: SelecteurMembreEquipeProps) {
     selection.length === 0
       ? placeholder
       : selection.length === 1
-        ? (parUid.get(selection[0]!) ? nomMembre(parUid.get(selection[0]!)!) : '1 personne')
+        ? parUid.get(selection[0]!)
+          ? nomMembre(parUid.get(selection[0]!)!)
+          : '1 personne'
         : `${selection.length} personnes`;
 
   const basculer = (uid: string) => {
@@ -131,7 +140,13 @@ export function SelecteurMembreEquipe(props: SelecteurMembreEquipeProps) {
         </Command>
         {props.multiple && selection.length > 0 && (
           <div className="border-t p-1">
-            <Button type="button" variant="ghost" size="sm" className="w-full" onClick={() => props.onChange([])}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full"
+              onClick={() => props.onChange([])}
+            >
               <XIcon aria-hidden /> Tout désélectionner
             </Button>
           </div>

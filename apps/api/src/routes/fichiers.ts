@@ -108,9 +108,11 @@ export function peutEcrireFichier(acteur: ActeurApi, x: ContexteFichier): boolea
   }
   if (acteur.role !== 'beneficiaire') return false;
   const statut = x.meta.donnees.statut;
-  // Pièce déposée depuis le portail, ou pièce demandée par l'équipe et visible sur le portail.
+  // Pièce déposée depuis le portail, ou pièce demandée (ou refusée, à remplacer) par l'équipe et visible
+  // sur le portail.
   const depotAutorise =
-    x.documentPerm.origine === 'portail' || (statut === 'demande' && x.documentPerm.visiblePortail);
+    x.documentPerm.origine === 'portail' ||
+    ((statut === 'demande' || statut === 'refuse') && x.documentPerm.visiblePortail);
   if (!depotAutorise || statut === 'valide') return false;
   return peut(acteur, 'document.ecrire', { ...x.ctx, document: { ...x.documentPerm, origine: 'portail' } });
 }
@@ -166,8 +168,13 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
     customMetadata: { sha256 },
   });
 
+  // Un nouveau fichier sur une pièce demandée ou refusée la (re)met « déposée » ; le motif d'un refus
+  // antérieur ne s'applique plus au nouveau fichier : il est effacé.
   const statutActuel = x.meta.donnees.statut;
-  const statut = acteur.role === 'beneficiaire' || statutActuel === 'demande' ? 'depose' : statutActuel;
+  const statut =
+    acteur.role === 'beneficiaire' || statutActuel === 'demande' || statutActuel === 'refuse'
+      ? 'depose'
+      : statutActuel;
   try {
     await x.fs.ecrireLot([
       {
@@ -176,6 +183,7 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
         champs: {
           fichier: { taille: octets.byteLength, mime, nomOriginal, sha256, televerseLe: HEURE_SERVEUR },
           statut,
+          ...(statut === 'depose' ? { motifRefus: SUPPRIMER } : {}),
           deposePar: acteur.uid,
           modifieLe: HEURE_SERVEUR,
           modifiePar: acteur.uid,

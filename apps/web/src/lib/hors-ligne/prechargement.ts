@@ -136,10 +136,16 @@ export async function prechargerDossier(
     ajouter('historique', refs.historique(dossierId));
   }
   if (p('document.lire', { document: { sensibilite: 'administratif' } })) {
-    ajouter('documents (administratifs)', query(refs.documents(dossierId), where('sensibilite', '==', 'administratif')));
+    ajouter(
+      'documents (administratifs)',
+      query(refs.documents(dossierId), where('sensibilite', '==', 'administratif')),
+    );
   }
   if (p('document.lire', { document: { sensibilite: 'sensible' } })) {
-    ajouter('documents (sensibles)', query(refs.documents(dossierId), where('sensibilite', '==', 'sensible')));
+    ajouter(
+      'documents (sensibles)',
+      query(refs.documents(dossierId), where('sensibilite', '==', 'sensible')),
+    );
   }
   if (p('note.lire', { note: { confidentialite: 'equipe', cercle: [], auteurId: '' } })) {
     ajouter('notes', query(refs.notes(dossierId), where('confidentialite', '==', 'equipe')));

@@ -162,7 +162,11 @@ async function lireJson(reponse: Response): Promise<unknown> {
 }
 
 /** Exécute l'appel et gère `claims_obsoletes` (jeton rafraîchi, une seule nouvelle tentative). */
-async function appelBrut(methode: MethodeHttp, chemin: string, options: OptionsAppel<z.ZodType>): Promise<Response> {
+async function appelBrut(
+  methode: MethodeHttp,
+  chemin: string,
+  options: OptionsAppel<z.ZodType>,
+): Promise<Response> {
   let reponse = await executer(methode, chemin, options, false);
   if (!reponse.ok && reponse.status === 403 && options.authentifie !== false) {
     const corps = await lireJson(reponse.clone());
@@ -217,11 +221,12 @@ export async function televerserFichier(
   };
   const nomFichier = nom ?? (blob instanceof File ? blob.name : undefined);
   if (nomFichier) entetes[ENTETE_NOM_FICHIER] = encodeURIComponent(nomFichier);
-  return appelApi(
-    'PUT',
-    `/fichiers/${encodeURIComponent(dossierId)}/${encodeURIComponent(documentId)}`,
-    { corps: blob, entetes, schema: reponseTeleversementSchema, signal },
-  );
+  return appelApi('PUT', `/fichiers/${encodeURIComponent(dossierId)}/${encodeURIComponent(documentId)}`, {
+    corps: blob,
+    entetes,
+    schema: reponseTeleversementSchema,
+    signal,
+  });
 }
 
 /** Fichier téléchargé : à libérer avec `liberer()` quand l'URL n'est plus affichée. */

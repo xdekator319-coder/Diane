@@ -98,7 +98,12 @@ type EtatProfil =
   | { uid: string; statut: 'ok'; profil: AvecId<Utilisateur> }
   | { uid: string; statut: 'absent' };
 
-type EtatConfigSession = { uid: string; securite: ConfigSecurite | null; ari: ConfigAri | null; securiteLue: boolean };
+type EtatConfigSession = {
+  uid: string;
+  securite: ConfigSecurite | null;
+  ari: ConfigAri | null;
+  securiteLue: boolean;
+};
 
 /** Intervalle entre deux rafraîchissements forcés du jeton quand les claims divergent. */
 const DELAI_SYNCHRO_DROITS_MS = 10_000;
@@ -170,8 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!uid) return;
     const dProfil = onSnapshot(
       refs.utilisateur(uid),
-      (s) =>
-        setEtatProfil(s.exists() ? { uid, statut: 'ok', profil: s.data() } : { uid, statut: 'absent' }),
+      (s) => setEtatProfil(s.exists() ? { uid, statut: 'ok', profil: s.data() } : { uid, statut: 'absent' }),
       () => setEtatProfil({ uid, statut: 'absent' }),
     );
     const dSecurite = onSnapshot(
@@ -184,7 +188,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           securiteLue: true,
         })),
       () =>
-        setConfigSession((c) => ({ uid, ari: c?.uid === uid ? c.ari : null, securite: null, securiteLue: true })),
+        setConfigSession((c) => ({
+          uid,
+          ari: c?.uid === uid ? c.ari : null,
+          securite: null,
+          securiteLue: true,
+        })),
     );
     const dAri = onSnapshot(
       refs.config('ari'),
@@ -291,7 +300,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       definirActeurJournal(null);
       return;
     }
-    definirActeurJournal({ uid: acteur.uid, role: acteur.role, nom: `${profil.prenom} ${profil.nom}`.trim() });
+    definirActeurJournal({
+      uid: acteur.uid,
+      role: acteur.role,
+      nom: `${profil.prenom} ${profil.nom}`.trim(),
+    });
     if (consommerConnexionRecente()) signalerConnexion();
   }, [acteur, profil]);
 

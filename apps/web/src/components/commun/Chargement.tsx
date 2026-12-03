@@ -13,7 +13,12 @@ export interface ChargementProps {
 }
 
 /** Indicateur de chargement accessible (`role="status"`, annonce polie). */
-export function Chargement({ libelle = 'Chargement…', variante = 'bloc', lignes = 5, className }: ChargementProps) {
+export function Chargement({
+  libelle = 'Chargement…',
+  variante = 'bloc',
+  lignes = 5,
+  className,
+}: ChargementProps) {
   if (variante === 'lignes') {
     return (
       <div role="status" aria-live="polite" className={cn('flex flex-col gap-3', className)}>

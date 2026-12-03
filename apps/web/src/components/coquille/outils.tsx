@@ -13,7 +13,9 @@ export function useContexteNavigation(): ContexteNavigation | null {
   const { acteur, peut, config, profil } = useAuth();
   return useMemo(
     () =>
-      acteur ? { role: acteur.role, peut, portail: config.portail, dossierId: profil?.dossierId ?? null } : null,
+      acteur
+        ? { role: acteur.role, peut, portail: config.portail, dossierId: profil?.dossierId ?? null }
+        : null,
     [acteur, peut, config.portail, profil?.dossierId],
   );
 }
@@ -39,7 +41,8 @@ export function FocusApresNavigation() {
     }
     const t = setTimeout(() => {
       const cible =
-        document.getElementById('titre-page') ?? (document.getElementById('contenu-principal') as HTMLElement | null);
+        document.getElementById('titre-page') ??
+        (document.getElementById('contenu-principal') as HTMLElement | null);
       cible?.focus({ preventScroll: false });
     }, 50);
     return () => clearTimeout(t);

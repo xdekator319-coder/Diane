@@ -3,9 +3,16 @@
  */
 export { estEnLigne, useEtatReseau, useEtatSynchronisation } from './reseau';
 export type { EtatSynchronisation } from './reseau';
-export { aDesEcrituresEnAttente, signalerEcrituresEnAttente, suivreEcriture, useEcrituresEnAttente } from './ecritures';
 export {
+  aDesEcrituresEnAttente,
+  signalerEcrituresEnAttente,
+  suivreEcriture,
+  useEcrituresEnAttente,
+} from './ecritures';
+export {
+  arreterFileTeleversement,
   demarrerFileTeleversement,
+  etatFileTeleversement,
   mettreEnFileTeleversement,
   purgerFileTeleversement,
   relancerTeleversement,

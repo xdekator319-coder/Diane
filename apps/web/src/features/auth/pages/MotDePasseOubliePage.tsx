@@ -45,8 +45,9 @@ export default function MotDePasseOubliePage() {
         <div role="status" className="flex items-start gap-3 text-sm">
           <MailCheckIcon aria-hidden className="text-primary mt-0.5 size-5 shrink-0" />
           <p>
-            Si un compte correspond à cette adresse, un courriel contenant un lien de réinitialisation vient d’être
-            envoyé. Pensez à vérifier vos courriels indésirables. Le lien expire après un certain temps.
+            Si un compte correspond à cette adresse, un courriel contenant un lien de réinitialisation vient
+            d’être envoyé. Pensez à vérifier vos courriels indésirables. Le lien expire après un certain
+            temps.
           </p>
         </div>
       </CadreAuthentification>
@@ -61,7 +62,9 @@ export default function MotDePasseOubliePage() {
     >
       {etat === 'reseau' && (
         <Alert variant="destructive" role="alert">
-          <AlertDescription>Envoi impossible : vérifiez votre accès à Internet et réessayez.</AlertDescription>
+          <AlertDescription>
+            Envoi impossible : vérifiez votre accès à Internet et réessayez.
+          </AlertDescription>
         </Alert>
       )}
       <Form {...form}>

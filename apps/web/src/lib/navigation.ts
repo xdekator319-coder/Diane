@@ -2,7 +2,13 @@
  * Table des routes protégées : navigation (barre latérale, barre basse mobile) ET garde de route.
  * Une seule source : une entrée invisible dans la navigation reste protégée par le même prédicat.
  */
-import type { Capacite, ConfigPortail, ContextePermission, Role } from '@diane/shared';
+import {
+  peutTraiterPreDossiers,
+  type Capacite,
+  type ConfigPortail,
+  type ContextePermission,
+  type Role,
+} from '@diane/shared';
 import {
   BarChart3Icon,
   BellIcon,
@@ -98,7 +104,8 @@ export const ROUTES_PERSONNEL: EntreeRoute[] = [
     href: '/pre-dossiers/',
     libelle: 'Pré-dossiers',
     icone: InboxIcon,
-    autorise: ({ peut }) => peut('dossier.piloter', { pilotage: 'validation_pre_dossier' }),
+    // Même prédicat que la page (`features/dossiers/pages/PreDossiersPage.tsx`).
+    autorise: ({ peut }) => peutTraiterPreDossiers(peut),
     section: 'principal',
   },
   {
@@ -198,11 +205,19 @@ export const ROUTES_PERSONNEL: EntreeRoute[] = [
   },
 ];
 
-const moduleActif = (ctx: ContexteNavigation, m: keyof ConfigPortail['modules']) => ctx.portail.modules[m].actif;
+const moduleActif = (ctx: ContexteNavigation, m: keyof ConfigPortail['modules']) =>
+  ctx.portail.modules[m].actif;
 
 /** Routes du portail bénéficiaire (groupe `(portail)`), selon les modules actifs de `config/portail`. */
 export const ROUTES_PORTAIL: EntreeRoute[] = [
-  { href: '/portail/', libelle: 'Accueil', icone: HomeIcon, autorise: () => true, section: 'principal', prioriteMobile: 1 },
+  {
+    href: '/portail/',
+    libelle: 'Accueil',
+    icone: HomeIcon,
+    autorise: () => true,
+    section: 'principal',
+    prioriteMobile: 1,
+  },
   {
     href: '/portail/pre-demande/',
     libelle: 'Ma demande',
@@ -257,7 +272,11 @@ export function routePourChemin(routes: readonly EntreeRoute[], chemin: string):
 }
 
 /** Vrai si le chemin est autorisé (route inconnue → vrai : la page 404 s'affichera). */
-export function cheminAutorise(routes: readonly EntreeRoute[], chemin: string, ctx: ContexteNavigation): boolean {
+export function cheminAutorise(
+  routes: readonly EntreeRoute[],
+  chemin: string,
+  ctx: ContexteNavigation,
+): boolean {
   const r = routePourChemin(routes, chemin);
   return r ? r.autorise(ctx) : true;
 }
@@ -272,7 +291,11 @@ export function entreesVisibles(
 }
 
 /** Entrées de la barre basse mobile (4 au plus, par priorité). */
-export function entreesMobile(routes: readonly EntreeRoute[], ctx: ContexteNavigation, max = 4): EntreeRoute[] {
+export function entreesMobile(
+  routes: readonly EntreeRoute[],
+  ctx: ContexteNavigation,
+  max = 4,
+): EntreeRoute[] {
   return routes
     .filter((r) => r.prioriteMobile !== undefined && r.section !== null && r.autorise(ctx))
     .sort((a, b) => (a.prioriteMobile ?? 99) - (b.prioriteMobile ?? 99))

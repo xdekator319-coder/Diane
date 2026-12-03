@@ -55,10 +55,13 @@ function SecondFacteur() {
   // Aucune connexion en attente (page rechargée, lien direct, délai dépassé) : le résolveur est perdu.
   if (!enAttente && !envoi) {
     return (
-      <CadreAuthentification titre="Validation en deux étapes" description="Aucune connexion n’attend de code.">
+      <CadreAuthentification
+        titre="Validation en deux étapes"
+        description="Aucune connexion n’attend de code."
+      >
         <p className="text-sm">
-          La demande de code a expiré ou la page a été rechargée. Recommencez la connexion avec votre courriel et
-          votre mot de passe.
+          La demande de code a expiré ou la page a été rechargée. Recommencez la connexion avec votre courriel
+          et votre mot de passe.
         </p>
         <Button asChild className="h-11">
           <Link href={CHEMINS.connexion}>Retour à la connexion</Link>

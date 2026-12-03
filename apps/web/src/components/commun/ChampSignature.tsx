@@ -148,8 +148,19 @@ export function ChampSignature({
       {valeur ? (
         <div className="flex flex-col gap-2">
           {/* eslint-disable-next-line @next/next/no-img-element -- data URL locale */}
-          <img src={valeur} alt={`${libelle} : signature enregistrée`} className="h-auto max-h-44 w-full rounded-md border bg-white object-contain" />
-          <Button type="button" variant="outline" size="sm" className="min-h-11 self-start md:min-h-8" onClick={effacer} disabled={disabled}>
+          <img
+            src={valeur}
+            alt={`${libelle} : signature enregistrée`}
+            className="h-auto max-h-44 w-full rounded-md border bg-white object-contain"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 self-start md:min-h-8"
+            onClick={effacer}
+            disabled={disabled}
+          >
             <EraserIcon aria-hidden /> Recommencer la signature
           </Button>
         </div>
@@ -172,10 +183,23 @@ export function ChampSignature({
             onPointerLeave={fin}
           />
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" className="min-h-11 md:min-h-8" onClick={effacer} disabled={disabled || !aTrace}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-8"
+              onClick={effacer}
+              disabled={disabled || !aTrace}
+            >
               <EraserIcon aria-hidden /> Effacer
             </Button>
-            <Button type="button" size="sm" className="min-h-11 md:min-h-8" onClick={valider} disabled={disabled || !aTrace}>
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 md:min-h-8"
+              onClick={valider}
+              disabled={disabled || !aTrace}
+            >
               <CheckIcon aria-hidden /> Valider la signature
             </Button>
           </div>

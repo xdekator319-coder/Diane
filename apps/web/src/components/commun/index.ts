@@ -18,7 +18,12 @@ export type { ElementFilAriane, EnTetePageProps } from './EnTetePage';
 export { EtatVide } from './EtatVide';
 export type { EtatVideProps } from './EtatVide';
 export { InstallerPwa } from './InstallerPwa';
-export { BoutonRechercheDossier, lienFicheDossier, RechercheDossier, useRechercheDossiers } from './RechercheDossier';
+export {
+  BoutonRechercheDossier,
+  lienFicheDossier,
+  RechercheDossier,
+  useRechercheDossiers,
+} from './RechercheDossier';
 export type { RechercheDossierProps } from './RechercheDossier';
 export { nomMembre, SelecteurMembreEquipe, useMembresEquipe } from './SelecteurMembreEquipe';
 export type { SelecteurMembreEquipeProps } from './SelecteurMembreEquipe';

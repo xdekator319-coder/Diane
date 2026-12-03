@@ -16,9 +16,10 @@ env:
   NEXT_TELEMETRY_DISABLED: '1'
   WRANGLER_SEND_METRICS: 'false'
 
+# Aucun secret : la CI ne déploie rien. Node 22 = version minimale annoncée (`engines`).
 jobs:
   verifications:
-    name: Lint, types, tests, build
+    name: Formatage, lint, types, tests, build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,9 +27,44 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
+          node-version: '22'
           cache: npm
 
+      - name: Installation
+        run: npm ci
+
+      - name: Formatage
+        run: npm run format:verifier
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Types
+        run: npm run typecheck
+
+      - name: Tests unitaires (shared, api, web)
+        run: npm test
+
+      - name: Build web (export statique + service worker)
+        run: npm run build
+
+      - name: Vérification du Worker (sans déploiement)
+        working-directory: apps/api
+        run: npx wrangler deploy --dry-run --outdir dist
+
+  regles:
+    name: Règles Firestore (émulateur)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      # Java n'est requis QUE par l'émulateur Firestore : isolé dans ce job.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -43,24 +79,5 @@ jobs:
       - name: Installation
         run: npm ci
 
-      - name: Formatage
-        run: npm run format:verifier
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Types
-        run: npm run typecheck
-
-      - name: Tests unitaires
-        run: npm test
-
-      - name: Tests des règles Firestore (émulateur)
+      - name: Tests des règles Firestore
         run: npm run test:regles
-
-      - name: Build web (export statique + service worker)
-        run: npm run build
-
-      - name: Vérification du Worker (sans déploiement)
-        working-directory: apps/api
-        run: npx wrangler deploy --dry-run --outdir dist

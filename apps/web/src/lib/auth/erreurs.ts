@@ -14,19 +14,22 @@ const MESSAGES: Record<string, string> = {
   'auth/too-many-requests':
     'Trop de tentatives. Pour votre sécurité, l’accès est temporairement bloqué : réessayez dans quelques minutes.',
   'auth/network-request-failed': 'Connexion impossible : vérifiez votre accès à Internet et réessayez.',
-  'auth/invalid-verification-code': 'Code invalide. Vérifiez le code affiché dans votre application d’authentification.',
+  'auth/invalid-verification-code':
+    'Code invalide. Vérifiez le code affiché dans votre application d’authentification.',
   'auth/missing-code': 'Saisissez le code à 6 chiffres.',
   'auth/code-expired': 'Ce code a expiré. Saisissez le nouveau code affiché dans votre application.',
   'auth/invalid-multi-factor-session': 'La session de validation a expiré. Veuillez vous reconnecter.',
   'auth/missing-multi-factor-session': 'La session de validation a expiré. Veuillez vous reconnecter.',
-  'auth/multi-factor-info-not-found': 'Aucun facteur d’authentification correspondant. Veuillez vous reconnecter.',
+  'auth/multi-factor-info-not-found':
+    'Aucun facteur d’authentification correspondant. Veuillez vous reconnecter.',
   'auth/totp-challenge-timeout': 'Le délai d’inscription est dépassé. Recommencez l’activation.',
   'auth/requires-recent-login':
     'Pour des raisons de sécurité, cette action exige une connexion récente. Reconnectez-vous puis recommencez.',
   'auth/unverified-email':
     'Votre adresse courriel doit être vérifiée avant d’activer la validation en deux étapes.',
   'auth/second-factor-already-in-use': 'Ce facteur d’authentification est déjà inscrit sur votre compte.',
-  'auth/maximum-second-factor-count-exceeded': 'Le nombre maximal de facteurs d’authentification est atteint.',
+  'auth/maximum-second-factor-count-exceeded':
+    'Le nombre maximal de facteurs d’authentification est atteint.',
   'auth/unsupported-first-factor': 'Ce mode de connexion ne permet pas la validation en deux étapes.',
   'auth/operation-not-allowed': 'Ce mode de connexion n’est pas activé pour cette application.',
   'auth/admin-restricted-operation': 'Cette opération est réservée à l’administration.',

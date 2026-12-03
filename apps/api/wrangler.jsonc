@@ -33,8 +33,9 @@
   "vars": {
     "FIREBASE_PROJECT_ID": "diane-dossiers-sociaux",
     "ENVIRONMENT": "production",
-    // À définir au déploiement (non secrets) :
-    // "APP_URL": "https://…",                                   liens des courriels (continueUrl)
+    // Liens des courriels (continueUrl) — à remplacer par le domaine personnalisé le cas échéant.
+    "APP_URL": "https://diane.xdekator319.workers.dev",
+    // À définir au déploiement (non secret) :
     // "COURRIEL_EXPEDITEUR": "Diane <notifications@…>",          expéditeur Resend (domaine vérifié)
   },
   // Limitation de débit en rafale (facultative, voir src/lib/limites.ts). Sans elle, seuls les compteurs

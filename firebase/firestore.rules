@@ -637,7 +637,7 @@ service cloud.firestore {
         function valide(n) {
           return cles(n, ['nom', 'categorie', 'sensibilite', 'description', 'statut', 'origine', 'visiblePortail',
                           'fichier', 'dateExpiration', 'alertesEnvoyees', 'demandePar', 'deposePar',
-                          'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+                          'motifRefus', 'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
             && texteRequis(n.nom, 200)
             && n.categorie in ['identite', 'domicile', 'ressources', 'sante', 'decision_administrative',
                                'consentement', 'autre']
@@ -648,7 +648,11 @@ service cloud.firestore {
             && n.origine in ['equipe', 'portail']
             && n.visiblePortail is bool
             && dateCivileOpt(n, 'dateExpiration')
-            && texteOpt(n, 'demandePar', 128) && texteOpt(n, 'deposePar', 128);
+            && texteOpt(n, 'demandePar', 128) && texteOpt(n, 'deposePar', 128)
+            // Motif de refus : seulement sur une pièce refusée (donc effacé dès qu'elle repasse
+            // à « demandé », « déposé » ou « validé »).
+            && texteOpt(n, 'motifRefus', 500)
+            && (!('motifRefus' in n) || n.statut == 'refuse');
         }
         // Droits du personnel sur une pièce d'une classe donnée.
         // (sensible ⊂ redacteurFiche ⊂ lireBasePersonnel : formulation compatible avec les requêtes de liste.)
@@ -672,7 +676,8 @@ service cloud.firestore {
                     && n.visiblePortail == true
                     && n.statut in ['depose', 'demande']
                     && (!('deposePar' in n) || n.deposePar == p.uid)
-                    && !('demandePar' in n)));
+                    && !('demandePar' in n)
+                    && !('motifRefus' in n)));
         }
         // Personnel autorisé sur l'ancienne ET la nouvelle classe ; `fichier`, `sha256`, `origine`,
         // `alertesEnvoyees` ne sont jamais modifiables par un client.
@@ -895,6 +900,8 @@ service cloud.firestore {
         return cles(n, ['titre', 'type', 'categorie', 'debut', 'fin', 'dossierId', 'dossierNumero',
                         'beneficiaireNom', 'beneficiaireUid', 'participantsDossierIds', 'intervenantIds', 'lieu',
                         'statut', 'visiblePortail', 'rappels', 'notesLogistiques',
+                        // Posés par l'API lors d'une réservation en ligne ; jamais modifiables par un client.
+                        'creneauId', 'reserveEnLigne', 'motifPortail',
                         'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
           && texteRequis(n.titre, 200)
           && n.type in ['individuel', 'collectif']
@@ -912,12 +919,13 @@ service cloud.firestore {
       function creation(p, n) {
         return redacteur(p) && valide(n) && auditCreation(n)
           && n.rappels == {'envoyes': []}
+          && !n.keys().hasAny(['creneauId', 'reserveEnLigne', 'motifPortail'])
           && beneficiaireCoherent(n);
       }
       function maj(p, a, n) {
         let ch = modifies(a, n);
         return redacteur(p) && valide(n) && auditMaj(a, n)
-          && !ch.hasAny(['rappels', 'creneauId'])
+          && !ch.hasAny(['rappels', 'creneauId', 'reserveEnLigne', 'motifPortail'])
           && (!ch.hasAny(['beneficiaireUid', 'dossierId']) || beneficiaireCoherent(n));
       }
       allow read: if lecture(profil(), resource.data);

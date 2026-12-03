@@ -20,6 +20,7 @@ import {
   chiffres,
   parametresReservationSchema,
   peut,
+  peutTraiterPreDossiers,
   requeteAccesPortailSchema,
   requeteInscriptionSchema,
   requetePreDemandeSchema,
@@ -301,9 +302,10 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
     ecritures.push({ type: 'creer', chemin: `${base}/foyer/${idAleatoire()}`, donnees: { ...m, ...audit } });
   }
 
+  const consentementId = idAleatoire();
   ecritures.push({
     type: 'creer',
-    chemin: `${base}/consentements/${idAleatoire()}`,
+    chemin: `${base}/consentements/${consentementId}`,
     donnees: {
       versionTexte: corps.consentement.versionTexte,
       finalites: cfg0.organisme.mentionsConsentement,
@@ -389,13 +391,15 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
   for (const u of equipe) {
     if (n >= MAX_DESTINATAIRES) break;
     const membre = acteurDepuisDoc(u.id, u, { role: null, secondFacteur: null });
-    if (!membre.actif || !peut(membre, 'dossier.piloter', { pilotage: 'validation_pre_dossier' })) continue;
+    // Même condition que la page /pre-dossiers/ et son entrée de navigation.
+    if (!membre.actif || !peutTraiterPreDossiers((cap, ctx) => peut(membre, cap, ctx))) continue;
     ecritures.push(
       ecritureNotification({
         destinataireId: u.id,
         type: 'pre_dossier',
         titre: `Nouvelle pré-demande en ligne (${numero})`,
-        lien: lienDossier(id),
+        // La validation, le refus et la fusion se font depuis la file des pré-dossiers.
+        lien: '/pre-dossiers/',
         dossierId: id,
       }),
     );
@@ -408,6 +412,12 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
       action: 'creation',
       cible: { type: 'dossier', id, dossierId: id },
       details: 'Pré-demande déposée sur le portail',
+    }),
+    ecritureAudit({
+      acteur: a,
+      action: 'creation',
+      cible: { type: 'consentement', id: consentementId, dossierId: id },
+      details: `Consentement donné en ligne lors de la pré-demande (version ${corps.consentement.versionTexte})`,
     }),
   );
 
@@ -672,7 +682,7 @@ routesPortail.post('/reservations', authentifier(), exigerRole('beneficiaire'), 
             destinataireId: intervenantId,
             type: 'systeme',
             titre: `Rendez-vous réservé en ligne (${d.numero})`,
-            lien: '/agenda/',
+            lien: lienDossier(dossierId, 'rendez-vous'),
             dossierId,
           }),
         );
@@ -736,7 +746,7 @@ routesPortail.delete('/reservations/:rendezVousId', authentifier(), exigerRole('
             destinataireId: uid,
             type: 'systeme',
             titre: `Rendez-vous annulé en ligne${rdv.donnees.dossierNumero ? ` (${String(rdv.donnees.dossierNumero)})` : ''}`,
-            lien: '/agenda/',
+            lien: dossierId ? lienDossier(dossierId, 'rendez-vous') : '/agenda/',
             ...(dossierId ? { dossierId } : {}),
           }),
         );

@@ -21,7 +21,8 @@ const LIBELLES = {
 export function IndicateurSynchronisation({ className }: { className?: string }) {
   const { etat, ecrituresEnAttente, televersementsEnAttente } = useEtatSynchronisation();
   const { elements, erreurs, relancer, retirer, enCours } = useFileTeleversement();
-  const Icone = etat === 'hors_ligne' ? CloudOffIcon : etat === 'synchronisation' ? RefreshCwIcon : CloudCheckIcon;
+  const Icone =
+    etat === 'hors_ligne' ? CloudOffIcon : etat === 'synchronisation' ? RefreshCwIcon : CloudCheckIcon;
 
   return (
     <Popover>
@@ -31,7 +32,8 @@ export function IndicateurSynchronisation({ className }: { className?: string })
           size="sm"
           className={cn(
             'min-h-11 gap-2 md:min-h-8',
-            etat === 'hors_ligne' && 'text-avertissement-foreground bg-avertissement hover:bg-avertissement/80',
+            etat === 'hors_ligne' &&
+              'text-avertissement-foreground bg-avertissement hover:bg-avertissement/80',
             className,
           )}
           aria-label={`État de la synchronisation : ${LIBELLES[etat]}`}
@@ -74,7 +76,12 @@ export function IndicateurSynchronisation({ className }: { className?: string })
                     {e.erreur && <p className="text-destructive text-xs">{e.erreur}</p>}
                     {e.erreur && (
                       <div className="mt-2 flex gap-2">
-                        <Button size="sm" variant="outline" onClick={() => void relancer(e.id)} disabled={enCours}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void relancer(e.id)}
+                          disabled={enCours}
+                        >
                           Réessayer
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => void retirer(e.id)}>

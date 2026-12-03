@@ -451,6 +451,14 @@ export const fichierMetaSchema = z.object({
   televerseLe: horodatageSchema,
 });
 
+/** Longueur maximale du motif de refus d'une pièce (règles Firestore : 500). */
+export const LONGUEUR_MAX_MOTIF_REFUS = 500;
+export const motifRefusDocumentSchema = z
+  .string()
+  .trim()
+  .min(1, MSG_REQUIS)
+  .max(LONGUEUR_MAX_MOTIF_REFUS, `${LONGUEUR_MAX_MOTIF_REFUS} caractères au maximum.`);
+
 export const documentSaisieSchema = z.object({
   nom: texteRequisSchema,
   categorie: z.enum(CATEGORIES_DOCUMENT),
@@ -464,6 +472,11 @@ export const documentSchema = documentSaisieSchema.extend({
   sensibilite: z.enum(SENSIBILITES_DOCUMENT),
   origine: z.enum(ORIGINES_DOCUMENT),
   fichier: fichierMetaSchema.optional(),
+  /**
+   * Motif d'un refus (personnel habilité uniquement, présent seulement si `statut == 'refuse'` ;
+   * effacé quand la pièce repasse à « déposé » ou « validé »). Visible sur le portail.
+   */
+  motifRefus: motifRefusDocumentSchema.optional(),
   alertesEnvoyees: z.array(z.number().int()).optional(),
   demandePar: uidSchema.optional(),
   deposePar: uidSchema.optional(),

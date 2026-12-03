@@ -8,3 +8,4 @@ export { OngletEvaluations } from './onglets/OngletEvaluations';
 export { OngletHistorique } from './onglets/OngletHistorique';
 export { OngletIdentiteFoyer } from './onglets/OngletIdentiteFoyer';
 export { OngletSynthese } from './onglets/OngletSynthese';
+export { lienListeDossiers } from './liste/filtresUrl';

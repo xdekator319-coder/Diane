@@ -79,9 +79,11 @@ export function consommerConnexionRecente(): boolean {
 
 /** Journalise la connexion côté serveur et met à jour `derniereConnexion` (au mieux, sans bloquer). */
 export function signalerConnexion(): void {
-  appelApi('POST', '/session/connexion', { corps: {}, schema: reponseConnexionSchema }).catch((e: unknown) => {
-    console.warn('[session] Journalisation de la connexion impossible', e);
-  });
+  appelApi('POST', '/session/connexion', { corps: {}, schema: reponseConnexionSchema }).catch(
+    (e: unknown) => {
+      console.warn('[session] Journalisation de la connexion impossible', e);
+    },
+  );
 }
 
 export type ResultatConnexion = 'connecte' | 'second_facteur';
@@ -104,7 +106,9 @@ export async function connecter(courriel: string, motDePasse: string): Promise<R
       const r = getMultiFactorResolver(auth, e as MultiFactorError);
       if (!r.hints.some((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID)) {
         // Seul le TOTP est pris en charge (pas de SMS : payant et non retenu).
-        throw Object.assign(new Error('Facteur non pris en charge'), { code: 'auth/unsupported-first-factor' });
+        throw Object.assign(new Error('Facteur non pris en charge'), {
+          code: 'auth/unsupported-first-factor',
+        });
       }
       definirResolveur(r);
       return 'second_facteur';
@@ -153,6 +157,22 @@ export function aUnFacteurTotp(utilisateur: User): boolean {
   return multiFactor(utilisateur).enrolledFactors.some(
     (f) => f.factorId === TotpMultiFactorGenerator.FACTOR_ID,
   );
+}
+
+/** Identifiants des facteurs TOTP inscrits (capturés avant un remplacement). */
+export function facteursTotp(utilisateur: User): string[] {
+  return multiFactor(utilisateur)
+    .enrolledFactors.filter((f) => f.factorId === TotpMultiFactorGenerator.FACTOR_ID)
+    .map((f) => f.uid);
+}
+
+/**
+ * Retire des facteurs (remplacement : l'ANCIEN facteur, une fois le nouveau inscrit — le compte n'est
+ * jamais sans facteur). Exige une connexion récente. Firebase peut révoquer la session courante
+ * (`auth/user-token-expired`) : l'appelant déconnecte alors proprement.
+ */
+export async function retirerFacteurs(utilisateur: User, uids: readonly string[]): Promise<void> {
+  for (const uid of uids) await multiFactor(utilisateur).unenroll(uid);
 }
 
 /** Prépare l'inscription : secret TOTP + URL `otpauth://` (à afficher en QR code et en clair). */
@@ -224,9 +244,7 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *   demandez confirmation (le menu utilisateur le fait).
  * - `purger: false` (verrouillage pour inactivité) : simple fin de session, le cache est conservé.
  */
-export async function deconnecter(
-  options: { purger?: boolean; motif?: MotifConnexion } = {},
-): Promise<void> {
+export async function deconnecter(options: { purger?: boolean; motif?: MotifConnexion } = {}): Promise<void> {
   const purger = options.purger ?? true;
   definirActeurJournal(null);
   definirResolveur(null);

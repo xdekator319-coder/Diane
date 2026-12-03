@@ -76,6 +76,16 @@ describe('POST /api/portail/inscription', () => {
     expect(JSON.stringify(sim.lire('utilisateurs/existant'))).toBe(avant);
   });
 
+  it('mot de passe hors politique (12 car., majuscule, minuscule, chiffre) → 400, aucun compte', async () => {
+    activerAutoInscription();
+    for (const motDePasse of ['motdepasse10', 'Court1a', 'SANSMINUSCULE2026', 'SansChiffreDuTout']) {
+      const res = await inscrire({ ...corps, motDePasse });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { erreur: { code: string } }).erreur.code).toBe('requete_invalide');
+    }
+    expect(sim.comptes.size).toBe(0);
+  });
+
   it('champ piège rempli → réponse neutre, aucun compte', async () => {
     activerAutoInscription();
     const res = await inscrire({ ...corps, piege: 'robot' });

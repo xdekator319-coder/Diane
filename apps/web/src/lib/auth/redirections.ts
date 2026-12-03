@@ -75,6 +75,7 @@ export function destinationParDefaut(role: Role): string {
 /**
  * Valide un paramètre `?retour=` (protection contre les redirections ouvertes) :
  * chemin interne absolu uniquement (`/…`, jamais `//…` ni `/\…`), hors pages de connexion.
+ * La page 2FA (libre-service) est un retour admis.
  */
 export function cheminRetourSur(retour: string | null | undefined): string | null {
   if (!retour) return null;
@@ -87,7 +88,7 @@ export function cheminRetourSur(retour: string | null | undefined): string | nul
   if (!r.startsWith('/') || r.startsWith('//') || r.startsWith('/\\')) return null;
   if (/[\u0000-\u001f]/.test(r)) return null;
   const groupe = groupeDeChemin(r);
-  if (groupe === 'connexion' || groupe === 'activation2fa') return null;
+  if (groupe === 'connexion') return null;
   return r;
 }
 
@@ -98,6 +99,7 @@ export function destinationApresConnexion(role: Role, retour?: string | null): s
     const groupe = groupeDeChemin(sur);
     if (groupe === 'personnel' && estPersonnel(role)) return sur;
     if (groupe === 'portail' && role === 'beneficiaire') return sur;
+    if (groupe === 'activation2fa') return CHEMINS.activer2fa;
   }
   return destinationParDefaut(role);
 }
@@ -152,7 +154,8 @@ export function decisionGarde({ statut, role, groupe, chemin }: EntreeGarde): De
       case 'second_facteur_requis':
         return { type: 'rediriger', vers: CHEMINS.secondFacteur };
       case 'pret':
-        return { type: 'rediriger', vers: role ? destinationParDefaut(role) : CHEMINS.accueil };
+        // Libre-service : une personne connectée peut activer (facultatif) ou remplacer son facteur.
+        return role ? { type: 'autoriser' } : { type: 'attendre', motif: 'chargement' };
       default:
         return { type: 'bloquer', motif: statut };
     }
@@ -177,15 +180,39 @@ export function decisionGarde({ statut, role, groupe, chemin }: EntreeGarde): De
   }
   if (!role) return { type: 'attendre', motif: 'chargement' };
   if (groupe === 'personnel' && !estPersonnel(role)) return { type: 'rediriger', vers: CHEMINS.portail };
-  if (groupe === 'portail' && role !== 'beneficiaire') return { type: 'rediriger', vers: destinationParDefaut(role) };
+  if (groupe === 'portail' && role !== 'beneficiaire')
+    return { type: 'rediriger', vers: destinationParDefaut(role) };
   return { type: 'autoriser' };
+}
+
+/**
+ * Mode de la page `/securite/activer-2fa/` :
+ * - `inscription_obligatoire` : personnel sans facteur alors que l'organisme l'exige (session incomplète) ;
+ * - `activation` : personne connectée sans facteur (personne accompagnée, ou personnel quand
+ *   `mfaObligatoire` est désactivé) qui choisit de protéger son compte ;
+ * - `remplacement` : personne connectée qui a déjà un facteur et veut en changer (nouveau téléphone).
+ * `null` : la page ne s'affiche pas (la garde redirige ou attend).
+ */
+export type ModeActivation2fa = 'inscription_obligatoire' | 'activation' | 'remplacement';
+
+export function modeActivation2fa(statut: StatutAuth, aUnFacteur: boolean): ModeActivation2fa | null {
+  if (statut === 'inscription_2fa_requise') return 'inscription_obligatoire';
+  if (statut === 'pret') return aUnFacteur ? 'remplacement' : 'activation';
+  return null;
+}
+
+/** Page « profil » du rôle (retour après l'activation ou le remplacement en libre-service). */
+export function cheminProfil(role: Role): string {
+  return role === 'beneficiaire' ? '/portail/profil/' : '/profil/';
 }
 
 /** Décision de la page racine `/`. */
 export function decisionRacine(statut: StatutAuth, role: Role | null): DecisionGarde {
   switch (statut) {
     case 'pret':
-      return role ? { type: 'rediriger', vers: destinationParDefaut(role) } : { type: 'attendre', motif: 'chargement' };
+      return role
+        ? { type: 'rediriger', vers: destinationParDefaut(role) }
+        : { type: 'attendre', motif: 'chargement' };
     case 'deconnecte':
       return { type: 'rediriger', vers: CHEMINS.connexion };
     case 'second_facteur_requis':

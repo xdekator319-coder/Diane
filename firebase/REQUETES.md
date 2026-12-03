@@ -132,6 +132,11 @@ query(docs, where('visiblePortail', '==', true), orderBy('creeLe', 'desc'));
 Personnel : création avec `origine: 'equipe'`, sans `fichier`. Bénéficiaire (module `depotPieces` actif) : création avec `origine: 'portail'`,
 `visiblePortail: true`, `statut` ∈ {`depose`,`demande`}, `deposePar` absent ou = `uid`, sans `demandePar` ni `fichier`, puis téléversement via
 `PUT /api/fichiers/:dossierId/:documentId`. Aucune mise à jour bénéficiaire. Aucune suppression client (API).
+`motifRefus` (texte ≤ 500) : posé par le personnel qui peut écrire la pièce, **uniquement** avec `statut: 'refuse'` ; à effacer
+(`deleteField()`) dans la même écriture quand la pièce repasse à `valide`/`depose` (sinon refus des règles). Jamais posé par le bénéficiaire.
+Un nouveau fichier sur une pièce `refuse` (équipe ou bénéficiaire, via l'API) la repasse à `depose` et efface `motifRefus`.
+Demande d'une pièce visible au portail (`statut: 'demande'`, `visiblePortail: true`) : notification `echeance_document` au
+`beneficiaireUid` du dossier dans le **même lot** (texte générique, lien `/portail/documents/`).
 
 ### `objectifs`, `etapes`, `planRevisions`
 
@@ -219,7 +224,7 @@ Champs autorisés : `destinataireId`, `emetteurId`, `type`, `titre`, `corps?`, `
 ```ts
 addDoc(collection(db, 'notifications'), {
   destinataireId: dossier.referentId, emetteurId: uid, type: 'message', titre: 'Nouveau message',
-  lien: `/dossiers/fiche?id=${dossierId}&onglet=messages`, dossierId, lu: false, creeLe: serverTimestamp(),
+  lien: `/dossiers/fiche/?id=${dossierId}&onglet=messages`, dossierId, lu: false, creeLe: serverTimestamp(),
 });
 ```
 

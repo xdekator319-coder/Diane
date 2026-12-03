@@ -41,7 +41,12 @@ export function GardeRoute({ groupe, children }: { groupe: GroupeRoute; children
   const ctxNav = useMemo<ContexteNavigation | null>(
     () =>
       auth.acteur
-        ? { role: auth.acteur.role, peut: auth.peut, portail: auth.config.portail, dossierId: auth.profil?.dossierId ?? null }
+        ? {
+            role: auth.acteur.role,
+            peut: auth.peut,
+            portail: auth.config.portail,
+            dossierId: auth.profil?.dossierId ?? null,
+          }
         : null,
     [auth.acteur, auth.peut, auth.config.portail, auth.profil?.dossierId],
   );

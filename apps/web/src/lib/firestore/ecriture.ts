@@ -127,7 +127,10 @@ export function modifierDocument<T extends DocumentData>(
 }
 
 /** Valide un lot sans bloquer l'interface (même logique que `creerDocument`). */
-export function validerLot(lot: WriteBatch, options: Pick<OptionsEcriture, 'messageErreur'> = {}): Promise<void> {
+export function validerLot(
+  lot: WriteBatch,
+  options: Pick<OptionsEcriture, 'messageErreur'> = {},
+): Promise<void> {
   const confirmation = suivreEcriture(lot.commit()).catch((e: unknown) =>
     signalerRefus(e, options.messageErreur),
   );

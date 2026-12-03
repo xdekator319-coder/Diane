@@ -22,7 +22,13 @@ const CLASSES_URGENCE: Record<Urgence, string> = {
  * Niveau d'urgence (Faible, Modéré, Élevé, Critique). `null` → « Non évaluée ».
  * L'information n'est pas portée par la seule couleur (libellé + icône pour Élevé/Critique).
  */
-export function BadgeUrgence({ urgence, className }: { urgence: Urgence | null | undefined; className?: string }) {
+export function BadgeUrgence({
+  urgence,
+  className,
+}: {
+  urgence: Urgence | null | undefined;
+  className?: string;
+}) {
   if (!urgence) {
     return (
       <Badge variant="outline" className={className}>
@@ -32,7 +38,9 @@ export function BadgeUrgence({ urgence, className }: { urgence: Urgence | null |
   }
   return (
     <Badge className={cn(CLASSES_URGENCE[urgence], className)}>
-      {(urgence === 'eleve' || urgence === 'critique') && <AlertTriangleIcon aria-hidden data-icon="inline-start" />}
+      {(urgence === 'eleve' || urgence === 'critique') && (
+        <AlertTriangleIcon aria-hidden data-icon="inline-start" />
+      )}
       <span className="sr-only">Urgence : </span>
       {LIBELLES_URGENCE[urgence]}
     </Badge>

@@ -7,7 +7,9 @@
  * 3. consentements expirés (`consentement.expireLe` dépassé) → statut `expire` + notification `consentement` ;
  * 4. recalcul des statistiques ;
  * 5. signalement au(x) superadmin(s) des dossiers clos/archivés dont `conservationJusquau` est dépassé
- *    (JAMAIS de suppression automatique ; nouveau signalement au plus tous les 30 jours).
+ *    (JAMAIS de suppression automatique ; nouveau signalement au plus tous les 30 jours) ;
+ * 6. purge des compteurs de limitation de débit expirés (`limites.expireLe` dépassé) — la politique TTL
+ *    native de Firestore exige la facturation, indisponible sur le palier gratuit.
  *
  * Plafonds par exécution (reprise le lendemain) ; écritures par commits groupés ; chaque étape est isolée.
  */
@@ -17,6 +19,7 @@ import {
   ajouterAuTableau,
   enMs,
   HEURE_SERVEUR,
+  HorodatageFs,
   type DocFs,
   type Ecriture,
   type Firestore,
@@ -35,6 +38,7 @@ export interface OptionsQuotidien {
   maxExpirations?: number;
   maxConsentements?: number;
   maxConservation?: number;
+  maxPurgeLimites?: number;
   statistiques?: boolean;
 }
 
@@ -43,6 +47,7 @@ export interface BilanQuotidien {
   expirations: number;
   consentements: number;
   conservation: number;
+  limitesPurgees: number;
   statistiques: boolean;
   erreurs: string[];
 }
@@ -72,6 +77,7 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
     expirations: 0,
     consentements: 0,
     conservation: 0,
+    limitesPurgees: 0,
     statistiques: false,
     erreurs: [],
   };
@@ -172,7 +178,7 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
             titre: `Une pièce du dossier ${String(dossier.donnees.numero ?? '')} expire ${
               x.jours <= 0 ? 'aujourd’hui' : `dans ${x.jours} jour${x.jours > 1 ? 's' : ''}`
             }`,
-            lien: lienDossier(x.dossierId),
+            lien: lienDossier(x.dossierId, 'documents'),
             dossierId: x.dossierId,
           }),
         );
@@ -209,7 +215,7 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
             type: 'consentement',
             titre: `Consentement expiré (${String(d.donnees.numero ?? '')})`,
             corps: 'Le consentement doit être renouvelé avant tout nouveau partage d’informations.',
-            lien: lienDossier(d.id),
+            lien: lienDossier(d.id, 'consentement'),
             dossierId: d.id,
           }),
         );
@@ -269,6 +275,22 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
     }
     bilan.conservation = aSignaler.length;
     await valider(fs, ecritures);
+  });
+
+  // 6. Purge des compteurs de limitation expirés -----------------------------------------------
+  await etape('limites', async () => {
+    const expires = await fs.requete({
+      collection: 'limites',
+      filtres: [['expireLe', '<', HorodatageFs.depuisMs(maintenant)]],
+      champs: ['__name__'],
+      limite: o.maxPurgeLimites ?? 400,
+    });
+    if (expires.length === 0) return;
+    await valider(
+      fs,
+      expires.map((d): Ecriture => ({ type: 'supprimer', chemin: d.chemin })),
+    );
+    bilan.limitesPurgees = expires.length;
   });
 
   return bilan;

@@ -68,12 +68,7 @@ function PaginationNext({
   ...props
 }: React.ComponentProps<typeof PaginationLink> & { text?: string }) {
   return (
-    <PaginationLink
-      aria-label="Page suivante"
-      size="default"
-      className={cn('pr-1.5!', className)}
-      {...props}
-    >
+    <PaginationLink aria-label="Page suivante" size="default" className={cn('pr-1.5!', className)} {...props}>
       <span className="hidden sm:block">{text}</span>
       <ChevronRightIcon data-icon="inline-end" />
     </PaginationLink>

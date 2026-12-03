@@ -1,4 +1,4 @@
-import { DEFAUT_CONFIG_PORTAIL, peut, type Acteur, type Role } from '@diane/shared';
+import { DEFAUT_CONFIG_PORTAIL, peut, peutTraiterPreDossiers, type Acteur, type Role } from '@diane/shared';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -13,7 +13,13 @@ import {
 
 function contexte(role: Role, extra: Partial<ContexteNavigation> = {}): ContexteNavigation {
   const acteur: Acteur = { uid: 'u1', role, actif: true };
-  return { role, peut: (c, ctx) => peut(acteur, c, ctx), portail: DEFAUT_CONFIG_PORTAIL, dossierId: null, ...extra };
+  return {
+    role,
+    peut: (c, ctx) => peut(acteur, c, ctx),
+    portail: DEFAUT_CONFIG_PORTAIL,
+    dossierId: null,
+    ...extra,
+  };
 }
 
 describe('navigation', () => {
@@ -34,9 +40,25 @@ describe('navigation', () => {
   });
 
   it('montre l’administration au superadmin seulement parmi ces rôles', () => {
-    expect(entreesVisibles(ROUTES_PERSONNEL, 'administration', contexte('superadmin')).length).toBeGreaterThan(0);
+    expect(
+      entreesVisibles(ROUTES_PERSONNEL, 'administration', contexte('superadmin')).length,
+    ).toBeGreaterThan(0);
     expect(entreesVisibles(ROUTES_PERSONNEL, 'administration', contexte('intervenant'))).toEqual([]);
     expect(cheminAutorise(ROUTES_PERSONNEL, '/admin/audit/', contexte('accueil'))).toBe(false);
+  });
+
+  it('pré-dossiers : même condition que la page (jamais un intervenant)', () => {
+    const visible = (role: Role) =>
+      entreesVisibles(ROUTES_PERSONNEL, 'principal', contexte(role)).some((e) => e.href === '/pre-dossiers/');
+    expect(visible('accueil')).toBe(true);
+    expect(visible('superadmin')).toBe(true);
+    expect(visible('intervenant')).toBe(false);
+    expect(visible('benevole')).toBe(false);
+    expect(cheminAutorise(ROUTES_PERSONNEL, '/pre-dossiers/', contexte('intervenant'))).toBe(false);
+    for (const role of ['accueil', 'superadmin', 'intervenant', 'admin', 'benevole'] as const) {
+      const ctx = contexte(role);
+      expect(cheminAutorise(ROUTES_PERSONNEL, '/pre-dossiers/', ctx)).toBe(peutTraiterPreDossiers(ctx.peut));
+    }
   });
 
   it('limite la barre mobile à 4 entrées', () => {
@@ -49,15 +71,22 @@ describe('navigation', () => {
     expect(cheminAutorise(ROUTES_PORTAIL, '/portail/pre-demande/', sansDossier)).toBe(false); // autoInscription inactif
     const autoInscription = {
       ...DEFAUT_CONFIG_PORTAIL,
-      modules: { ...DEFAUT_CONFIG_PORTAIL.modules, autoInscription: { actif: true, domaines: [], quotaMensuel: null } },
+      modules: {
+        ...DEFAUT_CONFIG_PORTAIL.modules,
+        autoInscription: { actif: true, domaines: [], quotaMensuel: null },
+      },
     };
-    expect(cheminAutorise(ROUTES_PORTAIL, '/portail/pre-demande/', { ...sansDossier, portail: autoInscription })).toBe(true);
+    expect(
+      cheminAutorise(ROUTES_PORTAIL, '/portail/pre-demande/', { ...sansDossier, portail: autoInscription }),
+    ).toBe(true);
     const avecDossier = contexte('beneficiaire', { dossierId: 'd1' });
     expect(cheminAutorise(ROUTES_PORTAIL, '/portail/plan/', avecDossier)).toBe(true);
     const sansPlan = {
       ...DEFAUT_CONFIG_PORTAIL,
       modules: { ...DEFAUT_CONFIG_PORTAIL.modules, planPartage: { actif: false } },
     };
-    expect(cheminAutorise(ROUTES_PORTAIL, '/portail/plan/', { ...avecDossier, portail: sansPlan })).toBe(false);
+    expect(cheminAutorise(ROUTES_PORTAIL, '/portail/plan/', { ...avecDossier, portail: sansPlan })).toBe(
+      false,
+    );
   });
 });

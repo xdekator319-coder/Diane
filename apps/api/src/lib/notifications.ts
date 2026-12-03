@@ -33,6 +33,10 @@ export function ecritureNotification(n: NouvelleNotification): Ecriture {
   };
 }
 
-/** Lien interne vers la fiche d'un dossier (route statique avec paramètre de requête). */
-export const lienDossier = (dossierId: string): string =>
-  `/dossiers/fiche/?id=${encodeURIComponent(dossierId)}`;
+/**
+ * Lien interne vers la fiche d'un dossier (route statique avec paramètres de requête), éventuellement
+ * vers un onglet (clés de `apps/web/src/features/dossiers/pages/FicheDossierPage.tsx` : `rendez-vous`,
+ * `documents`, `consentement`, `messages`…).
+ */
+export const lienDossier = (dossierId: string, onglet?: string): string =>
+  `/dossiers/fiche/?id=${encodeURIComponent(dossierId)}${onglet ? `&onglet=${encodeURIComponent(onglet)}` : ''}`;

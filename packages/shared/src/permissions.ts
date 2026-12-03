@@ -482,3 +482,23 @@ export function peut(acteur: Acteur, capacite: Capacite, contexte: ContextePermi
 export function capacitesAccordees(acteur: Acteur, contexte?: ContextePermission): Capacite[] {
   return CAPACITES.filter((c) => peut(acteur, c, contexte));
 }
+
+/** Signature d'un évaluateur de capacités (`peut` lié à un acteur : `useAuth().peut`, ou une fermeture). */
+export type EvaluateurCapacite = (capacite: Capacite, contexte?: ContextePermission) => boolean;
+
+/** Contexte de permission d'un pré-dossier non encore attribué (équipe vide, pas de bénéficiaire lié). */
+export const CONTEXTE_PRE_DOSSIER: ContextePermission = {
+  dossier: { equipeIds: [], beneficiaireUid: null },
+  pilotage: 'validation_pre_dossier',
+};
+
+/**
+ * Accès à la file des pré-dossiers (`/pre-dossiers/`) : lire les dossiers ET piloter un pré-dossier sans
+ * équipe (validation, refus, fusion). Source unique pour la page, son entrée de navigation et les
+ * destinataires des notifications « nouvelle pré-demande » de l'API.
+ * Superadmin, accueil, admin `dossiers ≥ 2` (ou `dossiers ≥ 1` avec `assignations ≥ 2`) ; jamais un
+ * intervenant (équipe vide), un bénévole ni un bénéficiaire.
+ */
+export function peutTraiterPreDossiers(peutFaire: EvaluateurCapacite): boolean {
+  return peutFaire('dossier.lireBase') && peutFaire('dossier.piloter', CONTEXTE_PRE_DOSSIER);
+}

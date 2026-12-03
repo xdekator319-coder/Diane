@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  cheminProfil,
   cheminRetourSur,
   decisionGarde,
   decisionRacine,
@@ -8,6 +9,7 @@ import {
   doitVerrouiller,
   groupeDeChemin,
   lienConnexion,
+  modeActivation2fa,
   normaliserChemin,
 } from './redirections';
 
@@ -31,7 +33,9 @@ describe('chemins', () => {
 
 describe('cheminRetourSur (redirections ouvertes)', () => {
   it('accepte un chemin interne avec sa requête', () => {
-    expect(cheminRetourSur('/dossiers/fiche/?id=abc&onglet=notes')).toBe('/dossiers/fiche/?id=abc&onglet=notes');
+    expect(cheminRetourSur('/dossiers/fiche/?id=abc&onglet=notes')).toBe(
+      '/dossiers/fiche/?id=abc&onglet=notes',
+    );
     expect(cheminRetourSur(encodeURIComponent('/agenda/'))).toBe('/agenda/');
   });
 
@@ -41,7 +45,6 @@ describe('cheminRetourSur (redirections ouvertes)', () => {
     ['/\\exemple.com'],
     ['javascript:alert(1)'],
     ['/connexion/'],
-    ['/securite/activer-2fa/'],
     ['%E0%A4%A'],
     [''],
     [null],
@@ -64,6 +67,12 @@ describe('destinationApresConnexion', () => {
     expect(destinationApresConnexion('beneficiaire', '/portail/messages/')).toBe('/portail/messages/');
     expect(destinationApresConnexion('accueil', '/portail/')).toBe('/tableau-de-bord/');
     expect(destinationApresConnexion('intervenant', 'https://pirate.example/')).toBe('/tableau-de-bord/');
+    expect(destinationApresConnexion('beneficiaire', '/securite/activer-2fa/')).toBe(
+      '/securite/activer-2fa/',
+    );
+    expect(destinationApresConnexion('benevole', '/securite/activer-2fa/?x=1')).toBe(
+      '/securite/activer-2fa/',
+    );
   });
 
   it('construit le lien de connexion avec retour et motif', () => {
@@ -81,9 +90,10 @@ describe('decisionGarde', () => {
       type: 'attendre',
       motif: 'chargement',
     });
-    expect(decisionGarde({ ...base, statut: 'synchronisation_droits', role: 'intervenant', groupe: 'personnel' }).type).toBe(
-      'attendre',
-    );
+    expect(
+      decisionGarde({ ...base, statut: 'synchronisation_droits', role: 'intervenant', groupe: 'personnel' })
+        .type,
+    ).toBe('attendre');
   });
 
   it('renvoie à la connexion en conservant la page demandée', () => {
@@ -94,32 +104,77 @@ describe('decisionGarde', () => {
   });
 
   it('impose le second facteur et son activation', () => {
-    expect(decisionGarde({ ...base, statut: 'second_facteur_requis', role: null, groupe: 'personnel' })).toEqual({
+    expect(
+      decisionGarde({ ...base, statut: 'second_facteur_requis', role: null, groupe: 'personnel' }),
+    ).toEqual({
       type: 'rediriger',
       vers: '/connexion/second-facteur/',
     });
-    expect(decisionGarde({ ...base, statut: 'inscription_2fa_requise', role: null, groupe: 'portail' })).toEqual({
+    expect(
+      decisionGarde({ ...base, statut: 'inscription_2fa_requise', role: null, groupe: 'portail' }),
+    ).toEqual({
       type: 'rediriger',
       vers: '/securite/activer-2fa/',
     });
-    expect(decisionGarde({ ...base, statut: 'inscription_2fa_requise', role: null, groupe: 'activation2fa' }).type).toBe(
-      'autoriser',
-    );
+    expect(
+      decisionGarde({ ...base, statut: 'inscription_2fa_requise', role: null, groupe: 'activation2fa' }).type,
+    ).toBe('autoriser');
+  });
+
+  it('ouvre la page 2FA en libre-service à toute personne connectée', () => {
     expect(decisionGarde({ ...base, statut: 'pret', role: 'intervenant', groupe: 'activation2fa' })).toEqual({
+      type: 'autoriser',
+    });
+    expect(decisionGarde({ ...base, statut: 'pret', role: 'beneficiaire', groupe: 'activation2fa' })).toEqual(
+      {
+        type: 'autoriser',
+      },
+    );
+    expect(decisionGarde({ ...base, statut: 'pret', role: null, groupe: 'activation2fa' })).toEqual({
+      type: 'attendre',
+      motif: 'chargement',
+    });
+    expect(decisionGarde({ ...base, statut: 'deconnecte', role: null, groupe: 'activation2fa' })).toEqual({
       type: 'rediriger',
-      vers: '/tableau-de-bord/',
+      vers: '/connexion/?retour=%2Fsecurite%2Factiver-2fa%2F',
+    });
+    expect(
+      decisionGarde({ ...base, statut: 'second_facteur_requis', role: null, groupe: 'activation2fa' }),
+    ).toEqual({
+      type: 'rediriger',
+      vers: '/connexion/second-facteur/',
+    });
+    expect(
+      decisionGarde({ ...base, statut: 'compte_inactif', role: 'beneficiaire', groupe: 'activation2fa' }),
+    ).toEqual({
+      type: 'bloquer',
+      motif: 'compte_inactif',
     });
   });
 
+  it('distingue inscription obligatoire, activation facultative et remplacement', () => {
+    expect(modeActivation2fa('inscription_2fa_requise', false)).toBe('inscription_obligatoire');
+    expect(modeActivation2fa('pret', false)).toBe('activation');
+    expect(modeActivation2fa('pret', true)).toBe('remplacement');
+    expect(modeActivation2fa('chargement', false)).toBeNull();
+    expect(modeActivation2fa('deconnecte', true)).toBeNull();
+    expect(cheminProfil('beneficiaire')).toBe('/portail/profil/');
+    expect(cheminProfil('intervenant')).toBe('/profil/');
+  });
+
   it('bloque les comptes inactifs ou sans profil', () => {
-    expect(decisionGarde({ ...base, statut: 'compte_inactif', role: 'intervenant', groupe: 'personnel' })).toEqual({
+    expect(
+      decisionGarde({ ...base, statut: 'compte_inactif', role: 'intervenant', groupe: 'personnel' }),
+    ).toEqual({
       type: 'bloquer',
       motif: 'compte_inactif',
     });
   });
 
   it('cloisonne personnel et portail', () => {
-    expect(decisionGarde({ ...base, statut: 'pret', role: 'intervenant', groupe: 'personnel' }).type).toBe('autoriser');
+    expect(decisionGarde({ ...base, statut: 'pret', role: 'intervenant', groupe: 'personnel' }).type).toBe(
+      'autoriser',
+    );
     expect(decisionGarde({ ...base, statut: 'pret', role: 'beneficiaire', groupe: 'personnel' })).toEqual({
       type: 'rediriger',
       vers: '/portail/',
@@ -132,20 +187,30 @@ describe('decisionGarde', () => {
 
   it('quitte les pages de connexion une fois la session prête (retour sûr uniquement)', () => {
     expect(
-      decisionGarde({ statut: 'pret', role: 'intervenant', groupe: 'connexion', chemin: '/connexion/?retour=%2Fagenda%2F' }),
+      decisionGarde({
+        statut: 'pret',
+        role: 'intervenant',
+        groupe: 'connexion',
+        chemin: '/connexion/?retour=%2Fagenda%2F',
+      }),
     ).toEqual({ type: 'rediriger', vers: '/agenda/' });
     expect(
-      decisionGarde({ statut: 'pret', role: 'intervenant', groupe: 'connexion', chemin: '/connexion/?retour=//pirate.example' }),
+      decisionGarde({
+        statut: 'pret',
+        role: 'intervenant',
+        groupe: 'connexion',
+        chemin: '/connexion/?retour=//pirate.example',
+      }),
     ).toEqual({ type: 'rediriger', vers: '/tableau-de-bord/' });
-    expect(decisionGarde({ statut: 'deconnecte', role: null, groupe: 'connexion', chemin: '/connexion/' }).type).toBe(
-      'autoriser',
-    );
+    expect(
+      decisionGarde({ statut: 'deconnecte', role: null, groupe: 'connexion', chemin: '/connexion/' }).type,
+    ).toBe('autoriser');
   });
 
   it('laisse toujours passer les pages publiques', () => {
-    expect(decisionGarde({ statut: 'deconnecte', role: null, groupe: 'public', chemin: '/inscription/' }).type).toBe(
-      'autoriser',
-    );
+    expect(
+      decisionGarde({ statut: 'deconnecte', role: null, groupe: 'public', chemin: '/inscription/' }).type,
+    ).toBe('autoriser');
   });
 });
 

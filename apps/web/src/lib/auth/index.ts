@@ -11,6 +11,7 @@ export { VerrouillageInactivite } from './VerrouillageInactivite';
 export { messageErreurAuth, codeErreur } from './erreurs';
 export {
   CHEMINS,
+  cheminProfil,
   cheminRetourSur,
   decisionGarde,
   decisionRacine,
@@ -19,13 +20,22 @@ export {
   doitVerrouiller,
   groupeDeChemin,
   lienConnexion,
+  modeActivation2fa,
   MOTIFS_CONNEXION,
   normaliserChemin,
 } from './redirections';
-export type { DecisionGarde, GroupeRoute, MotifConnexion, StatutAuth } from './redirections';
+export type {
+  DecisionGarde,
+  GroupeRoute,
+  ModeActivation2fa,
+  MotifConnexion,
+  StatutAuth,
+} from './redirections';
 export {
   abandonnerSecondFacteur,
   aUnFacteurTotp,
+  facteursTotp,
+  retirerFacteurs,
   connecter,
   deconnecter,
   demanderReinitialisation,

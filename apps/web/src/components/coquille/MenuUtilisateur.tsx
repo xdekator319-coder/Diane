@@ -37,7 +37,9 @@ export function useDeconnexionSecurisee() {
       const ok = await confirmer({
         titre: 'Des données ne sont pas encore synchronisées',
         description: `${ecritures ? 'Des modifications n’ont pas encore été envoyées au serveur. ' : ''}${
-          fichiers > 0 ? `${fichiers} fichier${fichiers > 1 ? 's attendent' : ' attend'} d’être téléversé${fichiers > 1 ? 's' : ''}. ` : ''
+          fichiers > 0
+            ? `${fichiers} fichier${fichiers > 1 ? 's attendent' : ' attend'} d’être téléversé${fichiers > 1 ? 's' : ''}. `
+            : ''
         }La déconnexion efface les données de cet appareil : elles seront définitivement perdues. Reconnectez-vous au réseau et attendez la synchronisation si possible.`,
         libelleConfirmer: 'Se déconnecter quand même',
         libelleAnnuler: 'Rester connecté·e',
@@ -60,7 +62,12 @@ export function MenuUtilisateur({ lienProfil = '/profil/' }: { lienProfil?: stri
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-11 rounded-full md:size-9" aria-label="Menu utilisateur">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-11 rounded-full md:size-9"
+          aria-label="Menu utilisateur"
+        >
           <Avatar className="size-8">
             <AvatarFallback>{initiales}</AvatarFallback>
           </Avatar>
@@ -71,7 +78,9 @@ export function MenuUtilisateur({ lienProfil = '/profil/' }: { lienProfil?: stri
           <span className="truncate">
             {profil.prenom} {profil.nom}
           </span>
-          <span className="text-muted-foreground truncate text-xs font-normal">{LIBELLES_ROLE[profil.role]}</span>
+          <span className="text-muted-foreground truncate text-xs font-normal">
+            {LIBELLES_ROLE[profil.role]}
+          </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild className="min-h-11 md:min-h-8">

@@ -144,6 +144,34 @@ describe.skipIf(!SOUS_EMULATEUR)('agenda et annuaire', () => {
       );
     });
 
+    it('rendez-vous réservé en ligne : pointage permis, champs de réservation immuables', async () => {
+      await t.env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'rendezVous/enLigne'), {
+          ...rdv('intervenant'),
+          creneauId: 'libre1',
+          reserveEnLigne: true,
+          motifPortail: 'Motif fictif',
+        });
+      });
+      const db = bd(t.env, 'intervenant');
+      await ok(
+        updateDoc(doc(db, 'rendezVous/enLigne'), { statut: 'realise', ...auditMaj(uidDe('intervenant')) }),
+      );
+      await ko(
+        updateDoc(doc(db, 'rendezVous/enLigne'), { creneauId: 'autre', ...auditMaj(uidDe('intervenant')) }),
+      );
+      await ko(
+        updateDoc(doc(db, 'rendezVous/enLigne'), {
+          reserveEnLigne: false,
+          ...auditMaj(uidDe('intervenant')),
+        }),
+      );
+      await ko(
+        updateDoc(doc(db, 'rendezVous/enLigne'), { motifPortail: 'x', ...auditMaj(uidDe('intervenant')) }),
+      );
+      await ko(setDoc(doc(db, 'rendezVous/z'), rdv('intervenant', { reserveEnLigne: true })));
+    });
+
     it('pas de suppression (statut annulé)', async () => {
       await ko(deleteDoc(doc(bd(t.env, 'superadmin'), 'rendezVous/rv1')));
     });

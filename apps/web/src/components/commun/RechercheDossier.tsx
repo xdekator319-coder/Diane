@@ -42,7 +42,9 @@ function useAntiRebond<T>(valeur: T, delaiMs: number): T {
  * que les dossiers de son équipe (filtrage local du jeton dans ce cas).
  */
 export function useRechercheDossiers(saisie: string, actif = true) {
-  const { acteur, config } = useAuth();
+  const { acteur, config, peut } = useAuth();
+  // Sans lecture des dossiers (bénévole, admin dossiers = 0…), les règles refuseraient la requête : aucune.
+  const autorise = peut('dossier.lireBase');
   const brut = jetonRequete(useAntiRebond(saisie, 250));
   // Les préfixes d'une lettre ne sont pas indexés (LONGUEUR_MIN_PREFIXE).
   const jeton = brut && brut.length >= 2 ? brut : null;
@@ -50,14 +52,15 @@ export function useRechercheDossiers(saisie: string, actif = true) {
   const uid = acteur?.uid ?? null;
 
   const requete = useMemo(() => {
-    if (!actif || !jeton || !uid) return null;
+    if (!actif || !jeton || !uid || !autorise) return null;
     if (restreintEquipe) return query(refs.dossiers(), where('equipeIds', 'array-contains', uid), limit(300));
     return query(refs.dossiers(), where('recherche', 'array-contains', jeton), limit(15));
-  }, [actif, jeton, uid, restreintEquipe]);
+  }, [actif, jeton, uid, restreintEquipe, autorise]);
 
   const { donnees, chargement, erreur } = useCollection(requete);
   const resultats = useMemo<AvecId<Dossier>[]>(
-    () => (restreintEquipe && jeton ? donnees.filter((d) => d.recherche.includes(jeton)).slice(0, 15) : donnees),
+    () =>
+      restreintEquipe && jeton ? donnees.filter((d) => d.recherche.includes(jeton)).slice(0, 15) : donnees,
     [donnees, restreintEquipe, jeton],
   );
   return { resultats, chargement: chargement && requete !== null, erreur, jeton };
@@ -104,7 +107,11 @@ export function RechercheDossier({ ouvert, onOuvertChange, surSelection }: Reche
           </p>
         ) : (
           <CommandEmpty>
-            {chargement ? 'Recherche…' : erreur ? erreur.message : 'Aucun dossier ne correspond à votre recherche.'}
+            {chargement
+              ? 'Recherche…'
+              : erreur
+                ? erreur.message
+                : 'Aucun dossier ne correspond à votre recherche.'}
           </CommandEmpty>
         )}
         {resultats.length > 0 && (

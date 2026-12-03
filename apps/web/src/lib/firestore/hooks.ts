@@ -59,8 +59,7 @@ export interface EtatCollection<T> extends EtatCommun {
 /** Garde la même instance tant que la nouvelle valeur est « égale » à l'ancienne. */
 function useStable<V>(valeur: V | null, egal: (a: V, b: V) => boolean): V | null {
   const [stable, setStable] = useState<V | null>(valeur);
-  const identique =
-    stable === valeur || (stable !== null && valeur !== null && egal(stable, valeur));
+  const identique = stable === valeur || (stable !== null && valeur !== null && egal(stable, valeur));
   if (!identique) {
     // Mise à jour d'état pendant le rendu : motif React documenté (« état dérivé »), sans effet.
     setStable(valeur);
@@ -86,9 +85,7 @@ export function useDocument<T, D extends DocumentData = DocumentData>(
   ref: DocumentReference<T, D> | null,
 ): EtatDocument<T> {
   const stable = useStable(ref, refEqual);
-  const [etat, setEtat] = useState<{ pour: DocumentReference<T, D>; valeur: EtatDocument<T> } | null>(
-    null,
-  );
+  const [etat, setEtat] = useState<{ pour: DocumentReference<T, D>; valeur: EtatDocument<T> } | null>(null);
 
   useEffect(() => {
     if (!stable) return;

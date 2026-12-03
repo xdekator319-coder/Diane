@@ -55,7 +55,9 @@ export function CoquillePortail({ children }: { children: ReactNode }) {
                     aria-current={actif ? 'page' : undefined}
                     className={cn(
                       'inline-flex min-h-10 items-center border-b-2 px-3 text-sm',
-                      actif ? 'border-primary text-foreground font-medium' : 'text-muted-foreground border-transparent hover:text-foreground',
+                      actif
+                        ? 'border-primary text-foreground font-medium'
+                        : 'text-muted-foreground border-transparent hover:text-foreground',
                     )}
                   >
                     {e.libelle}
@@ -66,7 +68,11 @@ export function CoquillePortail({ children }: { children: ReactNode }) {
           </ul>
         </nav>
       </header>
-      <main id="contenu-principal" tabIndex={-1} className="mx-auto w-full max-w-5xl flex-1 p-4 pb-24 outline-none md:p-6">
+      <main
+        id="contenu-principal"
+        tabIndex={-1}
+        className="mx-auto w-full max-w-5xl flex-1 p-4 pb-24 outline-none md:p-6"
+      >
         {children}
       </main>
       {mobile.length > 1 && (

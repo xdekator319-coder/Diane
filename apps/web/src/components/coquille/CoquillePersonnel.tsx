@@ -47,13 +47,19 @@ function ElementMenu({ entree, badge }: { entree: EntreeRoute; badge?: number })
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={actif} tooltip={entree.libelle} className="min-h-11 md:min-h-8">
-        <Link href={entree.href} aria-current={actif ? 'page' : undefined} onClick={() => setOpenMobile(false)}>
+        <Link
+          href={entree.href}
+          aria-current={actif ? 'page' : undefined}
+          onClick={() => setOpenMobile(false)}
+        >
           <Icone aria-hidden />
           <span>{entree.libelle}</span>
         </Link>
       </SidebarMenuButton>
       {badge !== undefined && badge > 0 && (
-        <SidebarMenuBadge aria-label={`${badge} non lue${badge > 1 ? 's' : ''}`}>{badge > 99 ? '99+' : badge}</SidebarMenuBadge>
+        <SidebarMenuBadge aria-label={`${badge} non lue${badge > 1 ? 's' : ''}`}>
+          {badge > 99 ? '99+' : badge}
+        </SidebarMenuBadge>
       )}
     </SidebarMenuItem>
   );
@@ -87,7 +93,11 @@ function BarreLaterale() {
           <SidebarGroupContent>
             <SidebarMenu>
               {principal.map((e) => (
-                <ElementMenu key={e.href} entree={e} badge={e.href === '/notifications/' ? nonLues : undefined} />
+                <ElementMenu
+                  key={e.href}
+                  entree={e}
+                  badge={e.href === '/notifications/' ? nonLues : undefined}
+                />
               ))}
             </SidebarMenu>
           </SidebarGroupContent>
@@ -185,7 +195,11 @@ export function CoquillePersonnel({ children }: { children: ReactNode }) {
       <BarreLaterale />
       <SidebarInset>
         <BarreSuperieure />
-        <main id="contenu-principal" tabIndex={-1} className="flex-1 p-4 pb-24 outline-none md:p-6 md:pb-8 lg:p-8">
+        <main
+          id="contenu-principal"
+          tabIndex={-1}
+          className="flex-1 p-4 pb-24 outline-none md:p-6 md:pb-8 lg:p-8"
+        >
           {children}
         </main>
       </SidebarInset>

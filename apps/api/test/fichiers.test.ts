@@ -1,4 +1,4 @@
-import { cleR2Fichier, TAILLE_MAX_FICHIER } from '@diane/shared';
+import { cleR2Fichier, DEFAUT_CONFIG_PORTAIL, TAILLE_MAX_FICHIER } from '@diane/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { Env } from '../src/env';
@@ -124,6 +124,50 @@ describe('téléversement', () => {
       deposePar: 'int1',
       fichier: { sha256: attendu, mime: 'application/pdf' },
     });
+  });
+});
+
+describe('pièce refusée : nouveau fichier', () => {
+  const poserRefusee = (): void => {
+    sim.poser('dossiers/d1/documents/doc1', {
+      nom: 'Bail',
+      sensibilite: 'administratif',
+      visiblePortail: true,
+      origine: 'equipe',
+      statut: 'refuse',
+      motifRefus: 'Document illisible',
+    });
+  };
+
+  it('par l’équipe : la pièce repasse à « déposé » et le motif est effacé', async () => {
+    poserRefusee();
+    const r = await televerser('int1', PDF, 'application/pdf');
+    expect(r.status).toBe(200);
+    const doc = sim.lire('dossiers/d1/documents/doc1')!;
+    expect(doc).toMatchObject({ statut: 'depose', deposePar: 'int1' });
+    expect(doc).not.toHaveProperty('motifRefus');
+  });
+
+  it('par la personne accompagnée : la pièce repasse à « déposé » et le motif est effacé', async () => {
+    sim.utilisateur('ben1', { role: 'beneficiaire', dossierId: 'd1' });
+    sim.poser('config/portail', { modules: DEFAUT_CONFIG_PORTAIL.modules });
+    sim.poser('dossiers/d1', {
+      numero: 'D-2026-FICTIF',
+      statut: 'actif',
+      referentId: 'int1',
+      equipeIds: ['int1'],
+      beneficiaireUid: 'ben1',
+      domaines: ['social'],
+      consentement: { statut: 'valide', partageEquipe: true, partagePartenaires: false },
+    });
+    poserRefusee();
+    sim.regleLecture = (uid, chemin) =>
+      chemin.startsWith('dossiers/d1/') && (uid === 'int1' || uid === 'ben1');
+    const r = await televerser('ben1', PDF, 'application/pdf');
+    expect(r.status).toBe(200);
+    const doc = sim.lire('dossiers/d1/documents/doc1')!;
+    expect(doc).toMatchObject({ statut: 'depose', deposePar: 'ben1' });
+    expect(doc).not.toHaveProperty('motifRefus');
   });
 });
 

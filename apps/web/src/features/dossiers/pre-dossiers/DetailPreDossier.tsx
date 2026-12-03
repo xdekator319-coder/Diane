@@ -1,0 +1,216 @@
+'use client';
+
+import { nomComplet, type AvecId, type Dossier } from '@diane/shared';
+import { ArrowLeftIcon, CheckIcon, SearchIcon, XIcon } from 'lucide-react';
+import { useState } from 'react';
+import { toast } from 'sonner';
+
+import { BadgeStatutDossier, DateRelative, RechercheDossier, useConfirmation } from '@/components/commun';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { ErreurApi } from '@/lib/api';
+import { useActeur, useAuth } from '@/lib/auth';
+import { estEnLigne, useEtatReseau } from '@/lib/hors-ligne';
+
+import { fusionnerPreDossier, refuserPreDossier, validerPreDossier } from './actions';
+import { DialogueRefus, DialogueValidation } from './DialoguesPreDossier';
+import { contextePreDossier, estCibleFusionValide } from './regles';
+import {
+  SectionBesoins,
+  SectionCoordonnees,
+  SectionDoublons,
+  SectionFoyer,
+  SectionIdentite,
+  SectionPieces,
+} from './SectionsPreDossier';
+
+const CLASSE_BOUTON = 'min-h-11 md:min-h-9';
+
+/**
+ * Détail d'un pré-dossier : identité, coordonnées, foyer, besoins exprimés, pièces, doublons potentiels,
+ * et actions permises (valider, fusionner, refuser). `onTermine` : la demande a quitté la file.
+ */
+export function DetailPreDossier({
+  dossier,
+  onRetour,
+  onTermine,
+}: {
+  dossier: AvecId<Dossier>;
+  onRetour: () => void;
+  onTermine: () => void;
+}) {
+  const acteur = useActeur();
+  const { peut } = useAuth();
+  const { enLigne } = useEtatReseau();
+  const confirmer = useConfirmation();
+  const [dialogue, setDialogue] = useState<'validation' | 'refus' | null>(null);
+  const [recherche, setRecherche] = useState(false);
+  const [fusion, setFusion] = useState<{ numero: string; pieces: number } | null>(null);
+
+  const ctx = contextePreDossier(dossier);
+  const peutValider = peut('dossier.piloter', ctx);
+  const nom = nomComplet(dossier.identite);
+
+  const fusionner = async (cible: { id: string; numero: string }) => {
+    if (fusion) return;
+    if (!estEnLigne()) {
+      toast.error('La fusion nécessite une connexion Internet.');
+      return;
+    }
+    const ok = await confirmer({
+      titre: `Fusionner avec le dossier ${cible.numero} ?`,
+      description:
+        'Le compte de la personne, ses pièces, son consentement et ses besoins exprimés sont rattachés au dossier existant ; la pré-demande est close. Cette opération est irréversible.',
+      libelleConfirmer: 'Fusionner',
+      destructif: true,
+    });
+    if (!ok) return;
+    setFusion({ numero: cible.numero, pieces: 0 });
+    try {
+      const pieces = await fusionnerPreDossier(dossier.id, cible.id, (n) =>
+        setFusion({ numero: cible.numero, pieces: n }),
+      );
+      toast.success(`Pré-dossier fusionné avec le dossier ${cible.numero}.`, {
+        description:
+          pieces > 0
+            ? `${pieces} pièce${pieces > 1 ? 's' : ''} déplacée${pieces > 1 ? 's' : ''}.`
+            : undefined,
+      });
+      onTermine();
+    } catch (e) {
+      toast.error('La fusion a échoué.', {
+        description: e instanceof ErreurApi ? e.message : 'Erreur inattendue. Réessayez.',
+      });
+    } finally {
+      setFusion(null);
+    }
+  };
+
+  return (
+    <article aria-labelledby="titre-pre-dossier" className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
+        <Button
+          type="button"
+          variant="ghost"
+          className={`${CLASSE_BOUTON} self-start lg:hidden`}
+          onClick={onRetour}
+        >
+          <ArrowLeftIcon aria-hidden data-icon="inline-start" />
+          Retour à la file
+        </Button>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <h2 id="titre-pre-dossier" tabIndex={-1} className="text-xl font-semibold outline-none">
+              {nom}
+            </h2>
+            <p className="text-muted-foreground text-sm">
+              <span className="font-mono">{dossier.numero}</span> · reçu{' '}
+              <DateRelative valeur={dossier.creeLe} />
+            </p>
+          </div>
+          <BadgeStatutDossier statut={dossier.statut} />
+        </div>
+
+        {peutValider ? (
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Actions sur la demande">
+            <Button
+              type="button"
+              className={CLASSE_BOUTON}
+              onClick={() => setDialogue('validation')}
+              disabled={!!fusion}
+            >
+              <CheckIcon aria-hidden data-icon="inline-start" />
+              Valider
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className={CLASSE_BOUTON}
+              onClick={() => setRecherche(true)}
+              disabled={!!fusion || !enLigne}
+            >
+              <SearchIcon aria-hidden data-icon="inline-start" />
+              Fusionner avec un dossier…
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              className={CLASSE_BOUTON}
+              onClick={() => setDialogue('refus')}
+              disabled={!!fusion}
+            >
+              <XIcon aria-hidden data-icon="inline-start" />
+              Refuser
+            </Button>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">
+            Votre profil permet de consulter cette demande, sans la traiter.
+          </p>
+        )}
+        {peutValider && !enLigne && (
+          <p className="text-muted-foreground text-sm">La fusion nécessite une connexion Internet.</p>
+        )}
+        {fusion && (
+          <p className="flex items-center gap-2 text-sm" role="status" aria-live="polite">
+            <Spinner aria-hidden />
+            Fusion avec le dossier {fusion.numero} en cours…{' '}
+            {fusion.pieces > 0 && `${fusion.pieces} pièce(s) déplacée(s).`}
+          </p>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <SectionIdentite dossier={dossier} />
+        <SectionCoordonnees dossier={dossier} />
+        <SectionFoyer dossierId={dossier.id} />
+        <SectionBesoins dossier={dossier} />
+        <SectionPieces dossier={dossier} />
+        <SectionDoublons
+          dossier={dossier}
+          fusionPossible={peutValider && enLigne && !fusion}
+          onFusionner={(c) => void fusionner(c)}
+        />
+      </div>
+
+      <DialogueValidation
+        ouvert={dialogue === 'validation'}
+        numero={dossier.numero}
+        onOuvertChange={(o) => setDialogue(o ? 'validation' : null)}
+        onValider={(referentId) => {
+          validerPreDossier(dossier, referentId, acteur.uid);
+          toast.success(`Dossier ${dossier.numero} validé.`, {
+            description: estEnLigne() ? undefined : 'En attente de synchronisation.',
+          });
+          onTermine();
+        }}
+      />
+      <DialogueRefus
+        ouvert={dialogue === 'refus'}
+        numero={dossier.numero}
+        onOuvertChange={(o) => setDialogue(o ? 'refus' : null)}
+        onRefuser={(motif, precision) => {
+          refuserPreDossier(dossier, motif, precision, acteur.uid);
+          toast.success(`Pré-dossier ${dossier.numero} refusé.`, {
+            description: estEnLigne() ? undefined : 'En attente de synchronisation.',
+          });
+          onTermine();
+        }}
+      />
+      <RechercheDossier
+        ouvert={recherche}
+        onOuvertChange={setRecherche}
+        surSelection={(cible) => {
+          setRecherche(false);
+          if (!estCibleFusionValide(cible, dossier.id)) {
+            toast.error('Ce dossier ne peut pas recevoir de fusion.', {
+              description: 'Choisissez un dossier validé (ni pré-dossier, ni refusé).',
+            });
+            return;
+          }
+          void fusionner({ id: cible.id, numero: cible.numero });
+        }}
+      />
+    </article>
+  );
+}

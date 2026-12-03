@@ -46,6 +46,9 @@ Il ne doit dépendre que de `zod` (aucune dépendance Firebase, DOM ou Node).
 Rôles (`Role`) : `superadmin`, `admin`, `intervenant`, `accueil`, `benevole`, `beneficiaire`.
 « Personnel » (`estPersonnel`) = tous sauf `beneficiaire`. Le 2FA est exigé pour tout le personnel
 (vérifié dans les règles et l'API via `firebase.sign_in_second_factor == 'totp'`, sauf si `config/securite.mfaObligatoire == false`).
+`/securite/activer-2fa/` sert aussi en libre-service à toute personne connectée : activation facultative (bénéficiaire, ou personnel
+quand le 2FA n'est pas exigé) et remplacement du facteur après ré-authentification (mot de passe + code actuel). Facteur perdu :
+réinitialisation par le super administrateur (Administration → Utilisateurs).
 
 ### 3.1 Permissions granulaires des administrateurs (`Permissions`)
 
@@ -184,6 +187,8 @@ dossiers/{id}/historique/{hid}:    { type: 'accompagnement'|'demarche', organism
 dossiers/{id}/documents/{did}:     { nom, categorie: 'identite'|'domicile'|'ressources'|'sante'|'decision_administrative'|'consentement'|'autre',
                                      sensibilite: 'administratif'|'sensible',   // dérivée : identite, domicile, consentement → administratif ; le reste → sensible
                                      description?, statut: 'demande'|'depose'|'valide'|'refuse', origine: 'equipe'|'portail', visiblePortail: boolean,
+                                     motifRefus?: string (≤ 500, seulement si statut=='refuse' ; effacé à la validation et au nouveau dépôt —
+                                       lecture compatible de l'ancien préfixe « Motif du refus : … » dans `description`, voir `motifRefusPiece`),
                                      fichier?: { taille: number, mime: string, nomOriginal: string, sha256?: string, televerseLe: Timestamp },  // posé par l'API
                                      dateExpiration?: string, alertesEnvoyees?: number[], demandePar?, deposePar?, ... }
 dossiers/{id}/notes/{nid}:         { auteurId, auteurNom, date: Timestamp, dureeMin?: number,
@@ -270,10 +275,10 @@ Variables : `FIREBASE_PROJECT_ID`, `ENVIRONMENT` (`production` | `dev`), `APP_UR
 
 ## 6. Application web (`apps/web`)
 
-- Routes (toutes statiques) : `/`, `/connexion`, `/connexion/second-facteur`, `/mot-de-passe-oublie`, `/inscription`, `/securite/activer-2fa`,
-  personnel : `/tableau-de-bord`, `/dossiers`, `/dossiers/nouveau`, `/dossiers/fiche?id=&onglet=`, `/pre-dossiers`, `/agenda`, `/taches`, `/partenaires`,
-  `/notifications`, `/statistiques`, `/profil`, `/admin/utilisateurs`, `/admin/portail`, `/admin/securite`, `/admin/organisme`, `/admin/ari`, `/admin/audit`, `/admin/conformite` ;
-  bénévole : `/missions` ; bénéficiaire : `/portail`, `/portail/pre-demande`, `/portail/rendez-vous`, `/portail/plan`, `/portail/documents`, `/portail/messages`, `/portail/profil`.
+- Routes (toutes statiques) : `/`, `/connexion/`, `/connexion/second-facteur/`, `/mot-de-passe-oublie/`, `/inscription/`, `/securite/activer-2fa/`,
+  personnel : `/tableau-de-bord/`, `/dossiers/`, `/dossiers/nouveau/`, `/dossiers/fiche/?id=&onglet=`, `/pre-dossiers/`, `/agenda/`, `/taches/`, `/partenaires/`,
+  `/notifications/`, `/statistiques/`, `/profil/`, `/admin/utilisateurs/`, `/admin/portail/`, `/admin/securite/`, `/admin/organisme/`, `/admin/ari/`, `/admin/audit/`, `/admin/conformite/` ;
+  bénévole : `/missions/` ; bénéficiaire : `/portail/`, `/portail/pre-demande/`, `/portail/rendez-vous/`, `/portail/plan/`, `/portail/documents/`, `/portail/messages/`, `/portail/profil/`.
 - Les fichiers de route (`src/app/**/page.tsx`) sont de simples enveloppes : `export { default } from '@/features/<module>/pages/<Page>'`.
 - `src/features/<module>/` contient pages, composants, hooks et accès aux données du module. Un module n'importe d'un autre module que ses exports publics (`index.ts`).
 - `src/lib/` : `firebase.ts` (init, cache persistant multi-onglets), `api.ts` (client de l'API typé), `audit.ts` (`journaliser()`), `firestore/` (références typées, `useDocument`, `useCollection`),

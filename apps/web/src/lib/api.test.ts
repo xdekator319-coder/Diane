@@ -27,9 +27,9 @@ describe('api', () => {
 
   it('extrait le nom de fichier de Content-Disposition', () => {
     expect(nomDepuisContentDisposition('attachment; filename="releve.pdf"')).toBe('releve.pdf');
-    expect(nomDepuisContentDisposition("attachment; filename*=UTF-8''pi%C3%A8ce%20d%27identit%C3%A9.pdf")).toBe(
-      'pièce d\'identité.pdf',
-    );
+    expect(
+      nomDepuisContentDisposition("attachment; filename*=UTF-8''pi%C3%A8ce%20d%27identit%C3%A9.pdf"),
+    ).toBe("pièce d'identité.pdf");
     expect(nomDepuisContentDisposition(null)).toBeNull();
   });
 });

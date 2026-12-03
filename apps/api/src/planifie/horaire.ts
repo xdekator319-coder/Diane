@@ -174,7 +174,7 @@ export async function tacheHoraire(env: Env, o: OptionsHoraire = {}): Promise<Bi
           type: 'rdv_manque',
           titre: `Rendez-vous à pointer${typeof d.dossierNumero === 'string' ? ` (${d.dossierNumero})` : ''}`,
           corps: 'Indiquez si le rendez-vous a été réalisé ou manqué.',
-          lien: dossierId ? lienDossier(dossierId) : '/agenda/',
+          lien: dossierId ? lienDossier(dossierId, 'rendez-vous') : '/agenda/',
           ...(dossierId ? { dossierId } : {}),
         }),
       );

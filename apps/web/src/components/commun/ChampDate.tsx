@@ -5,8 +5,10 @@ import type { ComponentProps } from 'react';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
-export interface ChampDateProps
-  extends Omit<ComponentProps<typeof Input>, 'type' | 'value' | 'defaultValue' | 'onChange'> {
+export interface ChampDateProps extends Omit<
+  ComponentProps<typeof Input>,
+  'type' | 'value' | 'defaultValue' | 'onChange'
+> {
   /** Date civile `AAAA-MM-JJ` (ou vide). */
   value?: string | null;
   /** Reçoit `AAAA-MM-JJ`, ou `undefined` si le champ est vidé. */

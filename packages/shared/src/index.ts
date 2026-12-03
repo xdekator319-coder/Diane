@@ -13,3 +13,6 @@ export * from './dossier';
 export * from './statistiques';
 export * from './api';
 export * from './fichiers';
+export * from './documents';
+export * from './motDePasse';
+export * from './ari';

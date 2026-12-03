@@ -5,13 +5,16 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { describe, it } from 'vitest';
 
@@ -181,6 +184,105 @@ describe.skipIf(!SOUS_EMULATEUR)('dossiers/{id}/documents', () => {
       await ko(deleteDoc(doc(bd(t.env, 'superadmin'), `${D1}/admin1`)));
       await ko(deleteDoc(doc(bd(t.env, 'intervenant'), `${D1}/sens1`)));
     });
+  });
+
+  describe('motif de refus (motifRefus)', () => {
+    const refuser = (a: CleActeur, id: string, motif: unknown) =>
+      updateDoc(doc(bd(t.env, a), `${D1}/${id}`), {
+        statut: 'refuse',
+        motifRefus: motif,
+        ...auditMaj(uidDe(a)),
+      });
+
+    it('posé par le personnel habilité sur la classe de la pièce, avec le refus', async () => {
+      await ok(refuser('intervenant', 'sens1', 'Document illisible'));
+      await ok(refuser('accueil', 'admin1', 'Date dépassée'));
+      await ko(refuser('accueil', 'sens1', 'Illisible'));
+      await ko(refuser('intervenantHors', 'sens1', 'Illisible'));
+      await ko(refuser('benevole', 'admin1', 'Illisible'));
+    });
+
+    it('texte de 500 caractères au plus', async () => {
+      await ok(refuser('intervenant', 'admin1', 'x'.repeat(500)));
+      await ko(refuser('intervenant', 'sens1', 'x'.repeat(501)));
+      await ko(refuser('intervenant', 'sens1', 42));
+    });
+
+    it('seulement sur une pièce refusée : effacé quand elle repasse à « déposé » ou « validé »', async () => {
+      const db = bd(t.env, 'intervenant');
+      await ko(updateDoc(doc(db, `${D1}/admin1`), { motifRefus: 'Illisible', ...auditMaj('interv-equipe') }));
+      await ok(refuser('intervenant', 'admin1', 'Illisible'));
+      await ko(updateDoc(doc(db, `${D1}/admin1`), { statut: 'valide', ...auditMaj('interv-equipe') }));
+      await ko(updateDoc(doc(db, `${D1}/admin1`), { statut: 'depose', ...auditMaj('interv-equipe') }));
+      await ok(
+        updateDoc(doc(db, `${D1}/admin1`), {
+          statut: 'valide',
+          motifRefus: deleteField(),
+          ...auditMaj('interv-equipe'),
+        }),
+      );
+      await ko(creer('intervenant', 'r1', nouveauDocument('interv-equipe', { motifRefus: 'Illisible' })));
+      await ok(
+        creer(
+          'intervenant',
+          'r2',
+          nouveauDocument('interv-equipe', { statut: 'refuse', motifRefus: 'Illisible' }),
+        ),
+      );
+    });
+
+    it('le bénéficiaire ne peut ni le poser ni le modifier', async () => {
+      await ok(refuser('intervenant', 'portail1', 'Photo floue'));
+      const db = bd(t.env, 'beneficiaire');
+      await ok(getDoc(doc(db, `${D1}/portail1`)));
+      await ko(updateDoc(doc(db, `${D1}/portail1`), { motifRefus: 'Autre motif', ...auditMaj('benef') }));
+      await ko(
+        updateDoc(doc(db, `${D1}/portail1`), {
+          statut: 'depose',
+          motifRefus: deleteField(),
+          ...auditMaj('benef'),
+        }),
+      );
+      await ko(
+        creer(
+          'beneficiaire',
+          'b-motif',
+          nouveauDocument('benef', {
+            origine: 'portail',
+            visiblePortail: true,
+            statut: 'depose',
+            motifRefus: 'x',
+          }),
+        ),
+      );
+    });
+  });
+
+  describe('demande de pièce + notification à la personne (même lot)', () => {
+    it.each<CleActeur>(['intervenant', 'accueil'])(
+      '%s : pièce demandée et notification générique au bénéficiaire titulaire',
+      async (a) => {
+        const db = bd(t.env, a);
+        const lot = writeBatch(db);
+        lot.set(
+          doc(db, `${D1}/demande-notif`),
+          nouveauDocument(uidDe(a), { statut: 'demande', visiblePortail: true, demandePar: uidDe(a) }),
+        );
+        lot.set(doc(db, 'notifications/demande-notif'), {
+          destinataireId: 'benef',
+          emetteurId: uidDe(a),
+          type: 'echeance_document',
+          titre: 'Un document vous est demandé',
+          corps: 'Votre équipe vous demande un document. Consultez « Mes documents » sur votre espace.',
+          lien: '/portail/documents/',
+          dossierId: 'D1',
+          lu: false,
+          creeLe: serverTimestamp(),
+        });
+        await ok(lot.commit());
+        await ok(getDoc(doc(bd(t.env, 'beneficiaire'), 'notifications/demande-notif')));
+      },
+    );
   });
 
   describe('dépôt par le bénéficiaire (module depotPieces)', () => {

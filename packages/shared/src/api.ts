@@ -34,6 +34,7 @@ import {
   urgenceSchema,
 } from './schemas';
 import { SITUATIONS_MATRIMONIALES } from './constantes';
+import { motDePasseSchema } from './motDePasse';
 
 // ---------------------------------------------------------------------------
 // Erreurs
@@ -276,14 +277,8 @@ export const parametresDossierSchema = z.object({ id: idDocumentSchema });
 /** POST /api/portail/inscription (public, module autoInscription). */
 export const requeteInscriptionSchema = z.object({
   courriel: adresseCourrielSchema,
-  motDePasse: z
-    .string()
-    .min(10, 'Le mot de passe doit contenir au moins 10 caractères.')
-    .max(128)
-    .refine(
-      (v) => /[A-Za-z]/.test(v) && /\d/.test(v),
-      'Le mot de passe doit contenir des lettres et des chiffres.',
-    ),
+  /** Politique unique (`motDePasse.ts`), identique à celle imposée par Firebase Authentication. */
+  motDePasse: motDePasseSchema,
   prenom: texteRequisSchema,
   nom: texteRequisSchema,
   langue: z.string().max(20).optional(),
@@ -447,6 +442,10 @@ export const reponseStatutAriSchema = z.object({
    * le super administrateur (écran de configuration d'Ari). `aucun` y figure toujours. Absent : inconnu.
    */
   fournisseursDisponibles: z.array(z.enum(FOURNISSEURS_ARI)).optional(),
+  /** Le fournisseur configuré est inutilisable (secret absent) : repli sur `workers-ai`. */
+  repli: z.boolean().optional(),
+  /** Modèle effectivement utilisé (renseigné au moins pour le super administrateur). */
+  modele: z.string().optional(),
 });
 export type ReponseStatutAri = z.infer<typeof reponseStatutAriSchema>;
 
@@ -470,6 +469,8 @@ export const requeteConversationAriSchema = z
     contexte: z.string().max(30000).optional(),
     /** Langue de réponse souhaitée (BCP 47), p. ex. `fr-CA`, `en`, `es`. */
     langue: z.string().min(2).max(20).optional(),
+    /** Dossier concerné par le contexte (journalisé dans l'audit, jamais transmis au fournisseur). */
+    dossierId: z.string().min(1).max(128).optional(),
   })
   .refine((v) => fonctionAriPermise(v.audience, v.fonction), {
     path: ['fonction'],

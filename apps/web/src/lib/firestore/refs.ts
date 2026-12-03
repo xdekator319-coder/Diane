@@ -87,7 +87,11 @@ function col<T extends DocumentData>(nom: string, chemin: string, ...segments: s
   return collection(obtenirFirestore(), chemin, ...segments).withConverter(convertisseur<T>(nom));
 }
 
-function document<T extends DocumentData>(nom: string, chemin: string, ...segments: string[]): RefDocument<T> {
+function document<T extends DocumentData>(
+  nom: string,
+  chemin: string,
+  ...segments: string[]
+): RefDocument<T> {
   return doc(obtenirFirestore(), chemin, ...segments).withConverter(convertisseur<T>(nom));
 }
 

@@ -117,6 +117,15 @@ describe('tâche quotidienne', () => {
     expect((sim.lire('dossiers/d2')!.consentement as { statut: string }).statut).toBe('expire');
   });
 
+  it('purge les compteurs de limitation expirés, et eux seuls', async () => {
+    sim.poser('limites/ancien', { compte: 3, expireLe: new Date(Date.now() - 2 * H) });
+    sim.poser('limites/courant', { compte: 1, expireLe: new Date(Date.now() + 2 * H) });
+    const b = await tacheQuotidienne(env, { statistiques: false });
+    expect(b.limitesPurgees).toBe(1);
+    expect(sim.docs.has('limites/ancien')).toBe(false);
+    expect(sim.docs.has('limites/courant')).toBe(true);
+  });
+
   it('recalcule les statistiques', async () => {
     sim.utilisateur('int1', { role: 'intervenant' });
     sim.poser('equipe/int1', { nom: 'Fictif', prenom: 'Int', role: 'intervenant', actif: true });

@@ -2,7 +2,14 @@
 
 import { useEffect, useState } from 'react';
 
-import { formaterDateHeure, formaterDate, formaterRelatif, estDateCivile, versDate, type ValeurDate } from '@/lib/dates';
+import {
+  formaterDateHeure,
+  formaterDate,
+  formaterRelatif,
+  estDateCivile,
+  versDate,
+  type ValeurDate,
+} from '@/lib/dates';
 
 /**
  * Date relative (« il y a 3 jours ») dans un `<time>` avec la date complète en infobulle native.

@@ -19,7 +19,7 @@
     "build": "npm run build -w @diane/web && node scripts/verifier-build.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint . && npm run lint -w @diane/web",
-    "test": "npm run test -w @diane/shared && npm run test -w @diane/api",
+    "test": "npm run test -w @diane/shared && npm run test -w @diane/api && npm run test -w @diane/web",
     "test:regles": "node scripts/test-regles.mjs",
     "format": "prettier --write .",
     "format:verifier": "prettier --check ."

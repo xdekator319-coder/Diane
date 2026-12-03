@@ -19,7 +19,12 @@ export function useNotificationsNonLues(): number {
   const requete = useMemo(
     () =>
       uid
-        ? query(refs.notifications(), where('destinataireId', '==', uid), where('lu', '==', false), limit(MAX_COMPTE))
+        ? query(
+            refs.notifications(),
+            where('destinataireId', '==', uid),
+            where('lu', '==', false),
+            limit(MAX_COMPTE),
+          )
         : null,
     [uid],
   );

@@ -1,22 +1,26 @@
 'use client';
 
-import { ConstructionIcon } from 'lucide-react';
+import { peutTraiterPreDossiers } from '@diane/shared';
 
-import { EnTetePage, EtatVide } from '@/components/commun';
+import { AccesRefuse, EnTetePage } from '@/components/commun';
+import { useAuth } from '@/lib/auth';
 
-/** Pré-dossiers à valider — SQUELETTE fourni par la coquille : à remplacer par le module. */
+import { FilePreDossiers } from '../pre-dossiers/FilePreDossiers';
+
+/** Pré-dossiers à valider (cahier des charges §3.6) : vérification, fusion, validation ou refus. */
 export default function PreDossiersPage() {
+  const { peut } = useAuth();
+  // Lecture de la file + pilotage d'un pré-dossier (équipe vide) : accueil, superadmin, admin habilité.
+  // Même condition que l'entrée de navigation (`lib/navigation.ts`).
+  const autorise = peutTraiterPreDossiers(peut);
+
   return (
     <>
       <EnTetePage
         titre="Pré-dossiers à valider"
-        description="Demandes reçues par le portail, en attente de validation par l’équipe."
+        description="Demandes reçues par le portail, en attente de vérification, de fusion avec un dossier existant, de validation ou de refus."
       />
-      <EtatVide
-        icone={ConstructionIcon}
-        titre="Module en cours de construction"
-        description="Cette page sera bientôt disponible."
-      />
+      {autorise ? <FilePreDossiers /> : <AccesRefuse />}
     </>
   );
 }

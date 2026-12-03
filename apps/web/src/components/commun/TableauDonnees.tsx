@@ -12,14 +12,29 @@ import {
   type SortingState,
 } from '@tanstack/react-table';
 import { normaliser } from '@diane/shared';
-import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ChevronLeftIcon, ChevronRightIcon, SearchIcon } from 'lucide-react';
+import {
+  ArrowDownIcon,
+  ArrowUpDownIcon,
+  ArrowUpIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  SearchIcon,
+} from 'lucide-react';
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import { Chargement } from '@/components/commun/Chargement';
 import { EtatVide } from '@/components/commun/EtatVide';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 
@@ -65,7 +80,7 @@ function texteRecherche(valeur: unknown): string {
  *   { id: 'domaines', header: 'Domaines', accessorFn: (p) => p.domaines.map((d) => LIBELLES_DOMAINE[d]).join(', ') },
  * ];
  * <TableauDonnees libelle="Partenaires" colonnes={colonnes} donnees={donnees} chargement={chargement} filtre
- *   surActivationLigne={(p) => router.push(`/partenaires/?id=${p.id}`)} />
+ *   surActivationLigne={(p) => setPartenaireOuvert(p)} />
  * ```
  */
 export function TableauDonnees<T>({
@@ -102,7 +117,10 @@ export function TableauDonnees<T>({
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     ...(taillePage > 0
-      ? { getPaginationRowModel: getPaginationRowModel(), initialState: { pagination: { pageSize: taillePage } } }
+      ? {
+          getPaginationRowModel: getPaginationRowModel(),
+          initialState: { pagination: { pageSize: taillePage } },
+        }
       : {}),
     getRowId: idLigne
       ? (ligne, i) => idLigne(ligne, i)
@@ -143,7 +161,10 @@ export function TableauDonnees<T>({
               <label htmlFor={idFiltre} className="sr-only">
                 Filtrer : {libelle}
               </label>
-              <SearchIcon aria-hidden className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+              <SearchIcon
+                aria-hidden
+                className="text-muted-foreground absolute top-1/2 left-2.5 size-4 -translate-y-1/2"
+              />
               <Input
                 id={idFiltre}
                 type="search"
@@ -186,7 +207,9 @@ export function TableauDonnees<T>({
                     const entete = cellule.column.columnDef.header;
                     return (
                       <div key={cellule.id} className="contents">
-                        <dt className="text-muted-foreground">{typeof entete === 'string' ? entete : cellule.column.id}</dt>
+                        <dt className="text-muted-foreground">
+                          {typeof entete === 'string' ? entete : cellule.column.id}
+                        </dt>
                         <dd className="min-w-0 break-words">
                           {flexRender(cellule.column.columnDef.cell, cellule.getContext())}
                         </dd>
@@ -252,7 +275,9 @@ export function TableauDonnees<T>({
               {lignes.map((ligne) => (
                 <TableRow key={ligne.id} {...proprietesLigneActivable(ligne)}>
                   {ligne.getVisibleCells().map((cellule) => (
-                    <TableCell key={cellule.id}>{flexRender(cellule.column.columnDef.cell, cellule.getContext())}</TableCell>
+                    <TableCell key={cellule.id}>
+                      {flexRender(cellule.column.columnDef.cell, cellule.getContext())}
+                    </TableCell>
                   ))}
                 </TableRow>
               ))}
@@ -262,7 +287,10 @@ export function TableauDonnees<T>({
       )}
 
       {taillePage > 0 && !chargement && table.getPageCount() > 1 && (
-        <nav aria-label={`Pagination : ${libelle}`} className="flex items-center justify-between gap-2 text-sm">
+        <nav
+          aria-label={`Pagination : ${libelle}`}
+          className="flex items-center justify-between gap-2 text-sm"
+        >
           <p className="text-muted-foreground" aria-live="polite">
             Page {table.getState().pagination.pageIndex + 1} sur {table.getPageCount()} · {total} élément
             {total > 1 ? 's' : ''}

@@ -42,7 +42,11 @@ export function EcranSession({ motif }: { motif: keyof typeof TEXTES }) {
       <Card className="w-full max-w-md" role={motif === 'synchronisation_droits' ? 'status' : 'alert'}>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-xl">
-            {motif === 'synchronisation_droits' ? <Spinner aria-hidden className="size-5" /> : <Icone aria-hidden />}
+            {motif === 'synchronisation_droits' ? (
+              <Spinner aria-hidden className="size-5" />
+            ) : (
+              <Icone aria-hidden />
+            )}
             <h1>{t.titre}</h1>
           </CardTitle>
           <CardDescription>{t.description}</CardDescription>
