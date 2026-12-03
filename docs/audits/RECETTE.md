@@ -154,3 +154,16 @@ pas été rejouées à l'écran.
 
 Non vérifié : l'envoi réel des courriels, le comportement du service d'authentification réel sur les liens d'action et
 le changement d'adresse, le service worker (son enregistrement échoue dans le navigateur d'essai), la production.
+
+### Contrôle en production après le déploiement (relecture)
+
+Lectures sans effet seulement. Pages d'accueil, de connexion et d'inscription : 200, sans erreur de console.
+`GET /api/public/config` répond 200 et annonce `autoInscription` désactivé. Sans jeton, les routes de retrait de
+l'accès, de fusion et de fichiers répondent 401 ; `config/portail` répond 403 dans Firestore sans connexion.
+
+Mise à jour du service worker observée cette fois en production : un onglet resté sur la version précédente a
+téléchargé la nouvelle en arrière-plan, puis l'a activée de lui-même au rechargement suivant, sans clic ; la page de
+connexion affiche alors le nouveau message prévu quand l'adresse d'un compte a changé.
+
+Non vérifié en production : les parcours connectés (validation, fusion, accès au portail, dépôt), faute de données et
+pour ne rien y écrire.
