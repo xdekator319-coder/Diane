@@ -50,8 +50,9 @@ hors du Canada (détail dans [`docs/VIE-PRIVEE.md`](docs/VIE-PRIVEE.md)).
   démonstration, pas encore pour l'exploitation ». La plupart des constats sont corrigés, certains en partie ; le
   détail est tenu dans [`docs/audits/SUIVI.md`](docs/audits/SUIVI.md). Le contre-audit de sécurité
   ([`docs/audits/CONTRE-AUDIT-SECURITE.md`](docs/audits/CONTRE-AUDIT-SECURITE.md)) a relu la première vague de
-  correctifs ; les correctifs qu'il a entraînés n'ont pas été relus à leur tour. Garder l'auto-inscription au
-  portail désactivée d'ici là.
+  correctifs, puis deux relectures ont suivi. Les audits sont clos depuis le 4 décembre 2026 : les points restants
+  sont des limites connues, consignées dans le suivi. L'auto-inscription au portail est activée pour la phase
+  d'essai par l'organisme ; son maintien sera décidé au lancement public.
 - **Non vérifié** : connexion réelle et second facteur en production, envoi réel des courriels, service worker et
   mode hors ligne dans un navigateur ordinaire, tenue des tâches planifiées dans la limite de CPU du palier gratuit
   (Q-12), consommation des quotas avec un volume de production (Q-01), accessibilité au lecteur d'écran, parcours

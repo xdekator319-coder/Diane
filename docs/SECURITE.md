@@ -60,9 +60,9 @@ réinitialisé (S-10) ; jeton encore accepté par l'API jusqu'à une heure aprè
 
 L'audit a relevé des chemins de liaison inter-dossiers (S-01 à S-03, S-07, S-08) dont les correctifs relèvent
 de la vague 6 : consulter le rapport et l'historique du dépôt pour savoir lesquels sont corrigés dans la
-version déployée. **Tant que les correctifs de la troisième relecture (T-01 à T-08, voir `audits/SUIVI.md`) n'ont pas été relus par un
-tiers et que le scénario T-02 n'a pas été rejoué sur un projet Firebase d'essai, laisser le module `autoInscription`
-désactivé** (bascule réservée au super administrateur). Pour un dossier venu du portail, l'adresse courriel de la
+version déployée. **Le module `autoInscription` est activé pour la phase d'essai par l'organisme ; son maintien au lancement public
+est à décider au vu des limites connues de ce parcours (voir `audits/SUIVI.md`, « Clôture des audits »)** (bascule
+réservée au super administrateur). Pour un dossier venu du portail, l'adresse courriel de la
 fiche a été saisie par l'auteur de la pré-demande : le portail n'y est ouvert qu'après confirmation de cette adresse
 avec la personne elle-même (en personne, ou à un numéro connu par une autre voie), enregistrée dans la fiche.
 

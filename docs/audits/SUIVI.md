@@ -8,6 +8,27 @@
 > [`RELECTURE-3E-PASSE.md`](RELECTURE-3E-PASSE.md) (relecture des correctifs R-01 à R-08, scénarios T-01 à T-08),
 > [`RECETTE.md`](RECETTE.md) (essais dans le navigateur).
 
+## Clôture des audits (4 décembre 2026)
+
+Décision du propriétaire de l'instance : **les audits et relectures sont clos**. Trois relectures successives ont
+soulevé 16, 8 puis 8 scénarios sans converger : chaque vague de correctifs ajoutait du code que la relecture suivante
+attaquait, sans seuil de gravité ni critère d'arrêt. Aucune nouvelle relecture ouverte n'est commandée.
+
+Règle pour la suite :
+
+- un défaut n'est corrigé que s'il touche une fonction activée **et** qu'un tiers peut l'exploiter sans erreur ni
+  complicité d'un membre du personnel ;
+- tout le reste est une **limite connue** : elle reste consignée dans ce document (états « Partiel » et « Ouvert »,
+  section « Limites connues »), avec la condition qui la rouvre ;
+- une limite n'est rouverte que par un fait nouveau : incident, changement de périmètre (lancement public, nouveau
+  module), ou décision du propriétaire.
+
+Auto-inscription : par décision du propriétaire, le module `autoInscription` est **activé pour la phase d'essai par
+l'organisme récipiendaire**. Sa mise en veilleuse sera décidée au lancement public. Une dernière passe de correctifs,
+bornée et sans relecture ouverte à la suite, traite les défauts de ce parcours qu'un tiers peut exploiter seul (voir
+« Passe auto-inscription »). Les réserves des relectures sur ce module restent consignées ci-dessous ; elles valent
+surtout pour des données réelles de personnes à risque.
+
 ## Comment lire ce tableau
 
 - **Corrigé** : le correctif est dans le code et couvert par des tests automatisés (unitaires ou règles Firestore sur émulateur).
@@ -113,8 +134,9 @@ de cette relecture et de ses correctifs (4ᵉ passe).
 ### Troisième relecture (T-01 à T-08)
 
 Correctifs appliqués le 4 décembre 2026 (4ᵉ passe), couverts par des tests (API, web, règles sur émulateur) et
-rejoués sur émulateurs. Ils n'ont pas été relus par un tiers. Avis de la troisième relecture, toujours valable :
-ne pas activer `autoInscription`.
+rejoués sur émulateurs. Ils n'ont pas été relus par un tiers et ne le seront pas (voir « Clôture des audits »). La
+troisième relecture recommandait de ne pas activer `autoInscription` ; le propriétaire a décidé de l'activer pour la
+phase d'essai.
 
 | N° | Scénario | État | Précision |
 | :-- | :-- | :-- | :-- |
@@ -143,8 +165,8 @@ Constats de recette et réserves (voir [`RECETTE.md`](RECETTE.md)) :
   essayées en lecture seule sur la base de production : l'une d'elles (dossiers refusés récents) exigeait un index
   absent et a été réécrite pour utiliser l'index existant.
 
-La consigne reste : garder `autoInscription` désactivé tant que la 4ᵉ passe n'a pas été relue par un tiers et que
-T-02 n'a pas été rejoué contre le service d'authentification réel.
+Le scénario T-02 n'a pas été rejoué contre le service d'authentification réel et ne le sera pas avant le lancement
+public : ses parades bornent la conséquence à la désactivation du compte, avec alerte à l'équipe.
 
 Réserves du contre-audit laissées en l'état : S-02 (l'accueil change le référent de tout dossier ouvert : conforme à
 la matrice des rôles), S-06 (notification de type « tâche » sans lien vérifiable avec une tâche), S-26 (temps de
@@ -196,10 +218,9 @@ F-20 et F-21.
 
 ## Ce qui reste avant des données réelles
 
-1. Faire relire par un tiers les correctifs de la troisième relecture (4ᵉ passe) : confirmation de l'adresse avant
-   l'accès au portail, neutralisation des contenus saisis en ligne, adresse vérifiée exigée, plafonds, allègement des
-   règles de création. Rejouer le scénario T-02 sur un projet Firebase d'essai. Tant que ce n'est pas fait, garder le
-   module `autoInscription` désactivé : les scénarios les plus graves en dépendent.
+1. Décider, au lancement public, du sort du module `autoInscription` (maintien ou mise en veilleuse) au vu des
+   limites connues de ce parcours : garantie de T-01 fondée sur une déclaration du personnel, T-02 non rejoué sur le
+   service réel, contenus saisis en ligne à relire avec la personne (T-03), quotas du palier gratuit (N-07).
 2. Journalisation d'audit côté serveur pour les actions sensibles (S-05).
 3. Décisions de l'organisme : S-30, S-32, purge de l'ancien commit par le support de GitHub (S-31), durées de conservation (S-13), choix du fournisseur d'Ari (S-11), Q-30.
 4. Mesures en production : CPU des tâches planifiées (Q-12), quotas Firestore (Q-01), envoi réel des courriels.
