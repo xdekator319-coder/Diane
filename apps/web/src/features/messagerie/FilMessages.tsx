@@ -210,9 +210,11 @@ export function FilMessages({
         icone={MessagesSquareIcon}
         titre="Aucun message pour l’instant"
         description={
-          cote === 'beneficiaire'
-            ? 'Écrivez votre premier message ci-dessous : votre équipe vous répondra dès que possible.'
-            : 'Les échanges avec la personne apparaîtront ici.'
+          cote !== 'beneficiaire'
+            ? 'Les échanges avec la personne apparaîtront ici.'
+            : peutEcrire
+              ? 'Écrivez votre premier message ci-dessous : votre équipe vous répondra dès que possible.'
+              : 'Les messages de votre équipe apparaîtront ici.'
         }
       />
     );

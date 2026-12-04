@@ -192,4 +192,6 @@ export const LIMITES = {
   ariUid: { portee: 'ari-uid', limite: 30, fenetreS: 60 },
   /** Ouvertures de session journalisées par compte (N-07 : deux écritures par appel). */
   connexionUid: { portee: 'connexion-uid', limite: 10, fenetreS: 600 },
+  /** Entrées de journal écrites par l'API pour un compte auto-inscrit (N-07, `POST /api/portail/journal`). */
+  journalPortailUid: { portee: 'journal-portail-uid', limite: 20, fenetreS: 86_400 },
 } as const satisfies Record<string, RegleLimite>;

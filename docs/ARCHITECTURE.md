@@ -271,6 +271,7 @@ POST   /api/portail/acces                           personnel rédacteur de la f
 POST   /api/portail/acces/adresse                   personnel rédacteur de la fiche — enregistre et journalise la confirmation, avec la personne, de l'adresse d'un dossier venu du portail (interne/controle.adressePortail)
 POST   /api/portail/acces/retrait                   personnel rédacteur de la fiche — supprime le compte lié au dossier ; sur un pré-dossier, annule ses réservations en ligne, remet le consentement saisi en ligne à « absent », masque et marque ses pièces
 POST   /api/portail/fusion                          pilotage — fusionne un pré-dossier dans un dossier existant ; ne lie aucun compte, supprime celui de la pré-demande
+POST   /api/portail/journal                         bénéficiaire auto-inscrit (profil `origine: 'auto_inscription'`) — écrit pour lui une entrée du journal d'audit (il n'en crée aucune directement) ; 20 par jour et par compte
 POST   /api/portail/reservations                    bénéficiaire (module priseRdv) — réserve un créneau (transaction) → rendezVous
 DELETE /api/portail/reservations/:rendezVousId      bénéficiaire — annule
 PUT    /api/fichiers/:dossierId/:documentId         téléverse (corps brut). Le document de métadonnées doit exister et être accessible à l'appelant ; exception : le titulaire d'un pré-dossier fournit le titre et la catégorie en en-têtes et l'API crée la fiche (plafond de pièces)

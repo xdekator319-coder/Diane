@@ -8,10 +8,21 @@
  *
  * L'acteur est fourni par l'`AuthProvider` (`definirActeurJournal`) dès que la session est prête :
  * les modules n'ont pas à le passer.
+ *
+ * Compte auto-inscrit (`estCompteAutoInscrit`) : aucune écriture directe (refusée par les règles, N-07).
+ * L'entrée part par `POST /api/portail/journal`, au mieux : jamais ajoutée au lot (le lot ne peut donc pas
+ * être refusé à cause d'elle), un échec ou un 429 est ignoré sans rien afficher.
  */
-import type { EntreeAuditSaisie, Role } from '@diane/shared';
+import {
+  reponseJournalPortailSchema,
+  requeteJournalPortailSchema,
+  type EntreeAuditSaisie,
+  type RequeteJournalPortail,
+  type Role,
+} from '@diane/shared';
 import { doc, serverTimestamp, setDoc, type WriteBatch } from 'firebase/firestore';
 
+import { appelApi } from '@/lib/api';
 import { refs } from '@/lib/firestore/refs';
 import { suivreEcriture } from '@/lib/hors-ligne/ecritures';
 
@@ -22,6 +33,8 @@ export interface ActeurJournal {
   nom?: string;
   /** Dossier lié au compte (bénéficiaire) : sans dossier, aucune entrée n'est permise (N-07). */
   dossierId?: string | null;
+  /** Compte auto-inscrit (profil `origine: 'auto_inscription'`) : journal écrit par l'API. */
+  autoInscrit?: boolean;
 }
 
 /**
@@ -31,6 +44,39 @@ export interface ActeurJournal {
  */
 export function journalisationPermise(acteur: ActeurJournal): boolean {
   return acteur.role !== 'beneficiaire' || (typeof acteur.dossierId === 'string' && acteur.dossierId !== '');
+}
+
+/**
+ * Corps de `POST /api/portail/journal` pour une entrée, ou `null` si le couple action/cible n'est pas admis
+ * par la route (l'entrée n'est alors pas envoyée). L'identifiant n'est transmis que pour une pièce ou un
+ * consentement : pour `utilisateur`, la cible est toujours l'appelant.
+ */
+export function requeteJournalPortail(entree: EntreeAuditSaisie): RequeteJournalPortail | null {
+  const type = entree.cible.type;
+  if (type !== 'document' && type !== 'utilisateur' && type !== 'droits' && type !== 'consentement') {
+    return null;
+  }
+  const details = entree.details?.trim().slice(0, 500);
+  const requete: RequeteJournalPortail = {
+    action: entree.action as RequeteJournalPortail['action'],
+    cibleType: type,
+    ...(entree.cible.id && (type === 'document' || type === 'consentement')
+      ? { cibleId: entree.cible.id }
+      : {}),
+    ...(details ? { details } : {}),
+  };
+  return requeteJournalPortailSchema.safeParse(requete).success ? requete : null;
+}
+
+/** Envoi au mieux par l'API (compte auto-inscrit) : jamais bloquant, aucune erreur affichée. */
+function journaliserParApi(acteur: ActeurJournal, entree: EntreeAuditSaisie): void {
+  const requete = requeteJournalPortail(entree);
+  if (!requete) return;
+  // Hors `utilisateur`, la cible est le dossier de l'appelant : sans dossier lié, l'API répondrait 409.
+  if (requete.cibleType !== 'utilisateur' && !acteur.dossierId) return;
+  appelApi('POST', '/portail/journal', { corps: requete, schema: reponseJournalPortailSchema }).catch(
+    () => undefined,
+  );
 }
 
 let acteurCourant: ActeurJournal | null = null;
@@ -48,12 +94,18 @@ export function definirActeurJournal(acteur: ActeurJournal | null): void {
  * journaliser({ action: 'creation', cible: { type: 'note', id, dossierId } }, lot);
  * validerLot(lot);
  * ```
- * Renvoie l'identifiant de l'entrée, ou `null` si aucune session n'est active.
+ * Renvoie l'identifiant de l'entrée, ou `null` si aucune entrée n'est écrite dans Firestore (pas de
+ * session, bénéficiaire sans dossier, ou compte auto-inscrit dont l'entrée part par l'API).
  */
 export function journaliser(entree: EntreeAuditSaisie, lot?: WriteBatch): string | null {
   const acteur = acteurCourant;
   if (!acteur) {
     console.warn('[audit] Aucun acteur connecté : entrée non journalisée.', entree.action, entree.cible);
+    return null;
+  }
+  if (acteur.role === 'beneficiaire' && acteur.autoInscrit) {
+    // Le lot éventuel n'est pas touché : l'action de la personne ne dépend pas du journal.
+    journaliserParApi(acteur, entree);
     return null;
   }
   if (!journalisationPermise(acteur)) return null;

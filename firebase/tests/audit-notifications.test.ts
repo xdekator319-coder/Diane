@@ -73,8 +73,9 @@ describe.skipIf(!SOUS_EMULATEUR)('audit et notifications', () => {
       await ko(sans({ action: 'modification', cible: { type: 'utilisateur', id: 'benef-sans' } }, 's1'));
       await ko(sans({ action: 'modification', cible: { type: 'droits', dossierId: 'D1' } }, 's2'));
       await ko(sans({ action: 'creation', cible: { type: 'message', id: 'x' } }, 's3'));
-      // Avec un dossier lié (même pré-dossier) : la cible `utilisateur` reste permise.
-      await ok(
+      // Titulaire auto-inscrit d'un pré-dossier (`origine: 'auto_inscription'`) : refusé aussi (N-07, passe
+      // auto-inscription ; détail dans passe-auto-inscription.test.ts).
+      await ko(
         setDoc(
           doc(bd(t.env, 'beneficiairePre'), 'audit/s4'),
           nouvelAudit('benef-pre', 'beneficiaire', {

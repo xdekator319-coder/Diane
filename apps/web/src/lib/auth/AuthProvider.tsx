@@ -15,6 +15,7 @@ import {
   DEFAUT_CONFIG_ORGANISME,
   DEFAUT_CONFIG_PORTAIL,
   DEFAUT_CONFIG_SECURITE,
+  estCompteAutoInscrit,
   estPersonnel,
   peut as peutPartage,
   ROLES,
@@ -48,11 +49,11 @@ import { sessionBeneficiaireRefusee, statutProfilRefuse, type StatutAuth } from 
 import {
   aUnFacteurTotp,
   consommerConnexionRecente,
-  deconnecter,
   ecouterDeconnexionAutresOnglets,
   signalerConnexion,
   useSecondFacteurEnAttente,
 } from '@/lib/auth/session';
+import { fermerSessionAdresseDiscordante } from '@/lib/auth/signalement';
 import { configDepuisPublique, lireConfigPublique, type EtatConfigPublique } from '@/lib/config-publique';
 import { FIREBASE_CONFIGURE, obtenirAuth } from '@/lib/firebase';
 import { refs } from '@/lib/firestore/refs';
@@ -358,11 +359,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // R-02 : déconnexion (une seule fois) avec un motif explicite sur l'écran de connexion. Après la
   // déconnexion, la session est vide : l'état ne peut plus redevenir `adresse_discordante` sans reconnexion.
+  // T-02 : juste avant, `GET /api/moi` avec le jeton courant (au mieux, délai court) : l'API constate
+  // l'anomalie, désactive le compte et prévient le référent sans attendre le contrôle quotidien.
   const deconnexionDiscordance = useRef(false);
   useEffect(() => {
     if (statut !== 'adresse_discordante' || deconnexionDiscordance.current) return;
     deconnexionDiscordance.current = true;
-    void deconnecter({ motif: 'adresse-modifiee' });
+    void fermerSessionAdresseDiscordante();
   }, [statut]);
 
   // Claims divergents : rafraîchissement forcé du jeton, puis nouvelles tentatives espacées.
@@ -409,6 +412,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: acteur.role,
       nom: nomCompletProfil(profil),
       dossierId: profil.dossierId ?? null,
+      autoInscrit: estCompteAutoInscrit(profil),
     });
     if (consommerConnexionRecente()) signalerConnexion();
   }, [acteur, profil]);

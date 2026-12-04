@@ -120,3 +120,12 @@ export function adressePortailConfirmee(
     typeof confirmation?.courriel === 'string' ? confirmation.courriel.trim().toLowerCase() : '';
   return fiche !== '' && fiche === confirme;
 }
+
+/**
+ * Compte créé en ligne par son titulaire (profil `origine: 'auto_inscription'`). Un tel compte ne porte jamais
+ * qu'un pré-dossier ; il n'écrit rien directement dans Firestore (ni message, ni entrée de journal, ni
+ * notification) : tout passe par l'API, qui plafonne et journalise. Même condition que les règles Firestore.
+ */
+export function estCompteAutoInscrit(profil: { origine?: unknown } | null | undefined): boolean {
+  return profil?.origine === 'auto_inscription';
+}

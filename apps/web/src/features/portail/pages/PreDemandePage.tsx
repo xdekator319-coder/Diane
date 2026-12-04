@@ -44,6 +44,12 @@ import {
 /** Ma demande : assistant de pré-demande d'accompagnement (brouillon gardé en mémoire seulement). */
 export default function PreDemandePage() {
   const { uid, profil, dossierId, modules, organisme } = usePortail();
+  const router = useRouter();
+  // Demande déjà déposée (cet écran, un autre onglet, un autre appareil) : l'état de la demande est suivi sur
+  // l'accueil du portail. La garde de route laisse passer ce cas (`accessible`, lib/navigation.ts).
+  useEffect(() => {
+    if (dossierId) router.replace('/portail/');
+  }, [dossierId, router]);
   if (!uid || !profil) return <Chargement variante="page" />;
   if (dossierId) {
     return (
@@ -52,10 +58,10 @@ export default function PreDemandePage() {
         <Alert role="status">
           <AlertTitle>Votre demande est déjà envoyée</AlertTitle>
           <AlertDescription>
+            Vous pouvez suivre votre demande sur votre espace.{' '}
             <Link href="/portail/" className="underline underline-offset-4">
               Retourner à mon espace
-            </Link>{' '}
-            pour suivre votre demande.
+            </Link>
           </AlertDescription>
         </Alert>
       </>

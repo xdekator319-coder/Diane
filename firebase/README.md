@@ -17,9 +17,10 @@ npm run test:regles            # depuis la racine : émulateur Firestore (port 8
 
 Java 21+ est requis ; à défaut, un JRE portable placé dans `.tools/jdk-*` est utilisé automatiquement. Le projet `demo-diane` ne contacte
 aucune ressource réelle. Chaque test repart d'un jeu de données de référence (`amorcer()`), écrit sans règles.
-398 tests en 10 fichiers ; `tests/budget.test.ts` garde les écritures légitimes les plus coûteuses (voir « Budget »).
+409 tests en 11 fichiers ; `tests/budget.test.ts` garde les écritures légitimes les plus coûteuses (voir « Budget »).
 Le jeton simulé porte `email_verified: true` par défaut (`courrielVerifie` dans la fabrique d'acteurs) ; le compte
-auto-inscrit sans dossier (`beneficiaireSansDossier`) ne l'a pas.
+auto-inscrit sans dossier (`beneficiaireSansDossier`) ne l'a pas. Les comptes auto-inscrits de test (`beneficiairePre`,
+`beneficiaireSansDossier`) portent `origine: 'auto_inscription'` ; `benef` et `benef-autre` sont créés par le personnel.
 Le 2FA est simulé en passant `firebase: { sign_in_provider: 'password', sign_in_second_factor: 'totp' }` dans le jeton de test
 (rules-unit-testing 6.x fusionne ces options dans le JWT simulé).
 
@@ -57,8 +58,8 @@ Avant tout déploiement : `npm run test:regles` au vert. Les index en trop sur l
 7. **Évaluations** : une évaluation validée (`valide`) est figée ; `planRevisions` jamais lisibles par le bénéficiaire.
 8. **Documents** : `sensibilite` doit être dérivée de `categorie` ; aucune suppression client (API). Le titulaire ne crée une fiche que sur un dossier `actif` ou `en_attente` (R-06) : sur un pré-dossier, la fiche d'une nouvelle pièce est créée par l'API (plafonnée) ; il ne modifie jamais une fiche (fichier : `PUT /api/fichiers/…`).
 9. **Créneaux** : statut `reserve` et `rendezVousId` réservés à l'API, sauf libération d'un créneau dont le rendez-vous est annulé dans le même lot (Q-21). Le bénéficiaire ne lit les créneaux libres que titulaire d'un dossier `actif` ou `pre_dossier` (N-12 ; la réservation depuis un pré-dossier exige en plus, côté API, un courriel vérifié). `lieu` fermé sur les créneaux et rendez-vous (S-16).
-10. **Notifications** : `emetteurId == uid` obligatoire ; type `systeme` réservé à l'API ; liens internes stricts ; destinataire lié à l'émetteur selon le type (S-06) ; bénévole exclu ; le bénéficiaire ne crée que des notifications `message` courtes vers l'équipe de son dossier (module `messagerie`).
-11. **Audit** : le bénéficiaire sans dossier lié (compte auto-inscrit) ne crée aucune entrée (N-07). **Révisions du plan** : `parNom` = nom du profil (S-17).
+10. **Notifications** : `emetteurId == uid` obligatoire ; type `systeme` réservé à l'API ; liens internes stricts ; destinataire lié à l'émetteur selon le type (S-06) ; bénévole exclu ; le bénéficiaire ne crée que des notifications `message` courtes vers l'équipe de son dossier (module `messagerie`), jamais s'il est auto-inscrit (N-07 : un pré-dossier peut avoir un référent avant validation).
+11. **Audit, messages** : le bénéficiaire sans dossier lié ne crée aucune entrée d'audit (N-07) ; un compte auto-inscrit (`utilisateurs/{uid}.origine == 'auto_inscription'`, champ exposé par `profil()`), même titulaire d'un pré-dossier, ne crée ni entrée d'audit, ni message, ni notification (l'API journalise à sa place) ; il lit les messages et pose `luPar`. **Révisions du plan** : `parNom` = nom du profil (S-17).
 12. **Bénéficiaire : courriel du jeton** (R-02, R-03, T-02) : en plus du compte actif et du claim concordant, le courriel du jeton (`email`) doit être `utilisateurs/{uid}.courriel` (casse ignorée ; l'API l'écrit en minuscules sans espaces) et, si le profil porte un `dossierId` (dossier ou pré-dossier lié), le jeton doit porter `email_verified == true` (même condition dans l'API, `lib/auth.ts`) ; sinon `profil()` rend le rôle `refuse` et tout est refusé (hors `utilisateurs/{uid}` et `config/*`). Le compte auto-inscrit sans dossier lié n'a pas à avoir confirmé son adresse (sans dossier lié, aucun dossier ne lui est lisible : son parcours d'inscription reste ouvert). Un compte qui a déposé une pré-demande sans confirmer son adresse ne lit donc plus son pré-dossier avant de l'avoir confirmée. Aucun contrôle pour le personnel.
 13. **Configuration absente** (Q-25) : `config/securite` absent ⇒ `DEFAUT_CONFIG_SECURITE` (`mfaObligatoire` et `partageEquipeBase` vrais) ; `config/portail` absent ⇒ modules **inactifs** (même convention que l'API ; `DEFAUT_CONFIG_PORTAIL` est la valeur d'amorçage). Le client doit appliquer les mêmes défauts.
 14. **Profil d'un bénéficiaire** (T-02) : `utilisateurs/{uid}` n'est lisible par son titulaire que si le courriel du jeton est celui du profil (sans exigence d'adresse vérifiée) ; un compte dont l'adresse a été changée hors API ne lit plus son profil (nom, prénom, courriel, `dossierId`). Le client doit traiter ce refus (déconnexion). Le profil du personnel reste lisible par son titulaire sans autre condition.
@@ -119,4 +120,7 @@ création (`resource` nul) ; structures de la création validées sans les tests
 avant `x.keys()` ; énumérations par `matches('a|b')` (correspondance entière) au lieu de listes littérales, et
 rôle du créateur par un seul `matches`, jamais sous une négation (une valeur non textuelle échoue : refus, comme
 `in` rendait faux) ; `is string` non répété avant `matches` dans `dateCivileOpt`. Ces refus sont vérifiés par
-`tests/budget.test.ts`. Toute condition ajoutée à `profil()`, `mfaOk()` ou à la création doit être remesurée.
+`tests/budget.test.ts`. Champ `origine` de `profil()` (N-07, passe auto-inscription) : son coût est compensé par le rôle du
+personnel testé par `matches` au lieu d'une liste littérale (marges du tableau inchangées, remesurées) ; écritures
+d'un bénéficiaire : −1 à −2 unités (message 104 → 103, `luPar` 120 → 119, audit 99 → 97, notification vers l'équipe
+78 → 76). Toute condition ajoutée à `profil()`, `mfaOk()` ou à la création doit être remesurée.

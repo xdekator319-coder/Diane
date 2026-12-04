@@ -206,3 +206,32 @@ l'adresse, de retrait et de fusion répondent 401. Règles et Worker déployés 
 
 Non vérifié en production : les parcours connectés, faute de données et pour ne rien y écrire ; les tâches
 planifiées n'y ont pas encore tourné avec ce code (première exécution quotidienne à surveiller dans `systeme/taches`).
+
+## Recette de la passe auto-inscription (4 décembre 2026)
+
+Rejouée dans un navigateur sur émulateurs (authentification et Firestore), module `autoInscription` actif, avec des
+comptes fictifs. Validations automatiques avant la recette : 128, 321 et 698 tests unitaires (partagé, API, web),
+409 tests des règles, types, lint et formatage sans erreur.
+
+| Parcours | Résultat |
+| :-- | :-- |
+| Inscription, confirmation de l'adresse, pré-demande | Conforme. L'accueil du portail affiche l'état de la demande. « Ma demande » ouverte ensuite ne montre plus « Accès refusé » : elle renvoie à l'accueil. |
+| Compte auto-inscrit : messagerie | Conforme. Pas de zone de saisie ; texte d'attente et coordonnées de l'organisme. Aucune erreur de droits dans la console. |
+| Compte auto-inscrit : mot de passe, « Télécharger mes données » | Conforme. L'entrée de journal est écrite par l'API (`source: 'serveur'`) ; aucune entrée du client. |
+| Compte auto-inscrit : demandes d'accès, de correction, de retrait | Conforme. Remplacées par les coordonnées de l'organisme. Le texte du bloc « Mes informations », qui renvoyait à un bouton absent, a été corrigé après la recette. |
+| Compte auto-inscrit : réservation, dépôt d'une pièce, notification marquée lue | Conforme. |
+| Adresse occupée par un compte créé en ligne (compte du personnel) | Conforme. Le compte en ligne est supprimé et remplacé, avec les entrées d'audit ; à l'adresse d'un compte porteur d'un pré-dossier en attente, refus qui nomme le pré-dossier. |
+| « Créer l'accès au portail » à l'adresse d'un compte porteur d'un pré-dossier | Conforme. Refus qui nomme le pré-dossier à traiter. |
+| Validation du pré-dossier, confirmation de l'adresse, compte neuf | Conforme. Le compte neuf écrit à l'équipe et retrouve ses demandes de droits. |
+| Adresse changée hors de Diane (T-02) | Conforme à la reconnexion, écart au rechargement. Quand la personne se reconnecte, l'application appelle l'API avant de fermer la session : compte désactivé, journal et notification au référent dans la seconde. Si elle recharge l'application avec la session ouverte, le service d'authentification a déjà révoqué la session : l'écran de connexion s'affiche sans message, et la détection attend la reconnexion ou le contrôle quotidien. Les accès sont refusés entre-temps. |
+| Non-régression | Conforme. Un bénéficiaire dont le compte a été ouvert par le personnel écrit un message, l'équipe est notifiée ; le personnel marque une notification lue puis non lue. |
+
+Corrigé après la recette, sur ses constats : au profil du portail, l'accord saisi en ligne restait affiché comme
+« accord actuel » après la validation, alors que la fiche du personnel indiquait « non recueilli » ; le profil
+annonce maintenant que l'équipe le recueillera. Ces deux retouches d'affichage sont couvertes par les types et les
+tests existants, pas par un nouvel essai dans le navigateur.
+
+Observations sans correctif : sur la fiche d'un dossier validé, une réservation annulée figure sous « Rendez-vous à
+venir » avec la mention « Annulé » ; en local, deux liens de mot de passe sont émis à la création d'un compte (le
+second sert à l'affichage du lien en développement et n'existe pas en production) ; le compte bénéficiaire des données
+de démonstration n'est lié à aucun dossier ; l'enregistrement du service worker échoue dans le navigateur d'essai.

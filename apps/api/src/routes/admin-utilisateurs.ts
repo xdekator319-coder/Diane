@@ -1,7 +1,8 @@
 /**
  * Administration des comptes (superadmin uniquement — non délégable).
  *
- * POST  /api/admin/utilisateurs
+ * POST  /api/admin/utilisateurs                   compte bénéficiaire libre ou orphelin à l'adresse : supprimé
+ *                                                 puis remplacé (T-07b) ; sinon 409
  * PATCH /api/admin/utilisateurs/:uid
  * POST  /api/admin/utilisateurs/:uid/reinitialiser-mfa
  * POST  /api/admin/utilisateurs/:uid/lien-mot-de-passe
@@ -24,9 +25,10 @@ import { Hono } from 'hono';
 import type { AppEnv, Env } from '../env';
 import { ecritureAudit } from '../lib/audit';
 import { authentifier, exigerRole } from '../lib/auth';
+import { supprimerCompteBeneficiaireLibre } from '../lib/comptes-portail';
 import { ErreurHttp } from '../lib/erreurs';
 import { HEURE_SERVEUR, SUPPRIMER, type Ecriture } from '../lib/firestore';
-import type { Identite, ModificationCompte } from '../lib/identite';
+import { ErreurIdentite, type Identite, type ModificationCompte } from '../lib/identite';
 import { LIMITES, verifierLimite } from '../lib/limites';
 import {
   estDev,
@@ -94,16 +96,44 @@ routesAdminUtilisateurs.post('/', async (c) => {
   const fs = firestoreServeur(c.env);
   const idt = identiteServeur(c.env);
 
-  if (await idt.chercherParCourriel(corps.courriel)) {
-    throw new ErreurHttp('conflit', 'Un compte existe déjà avec cette adresse courriel.');
+  // T-07b : n'importe qui peut créer en ligne un compte (non vérifié) à l'adresse d'un futur membre du
+  // personnel. Un compte bénéficiaire libre (aucun dossier ouvert, aucun pré-dossier en attente) ou un compte
+  // d'authentification orphelin est supprimé puis remplacé ; sinon 409, avec ce qu'il faut faire d'abord.
+  const existant = await idt.chercherParCourriel(corps.courriel);
+  if (existant) {
+    await supprimerCompteBeneficiaireLibre(fs, idt, existant, {
+      acteur,
+      refus: {
+        personnel:
+          'Un compte du personnel existe déjà avec cette adresse courriel : modifiez-le (ou réactivez-le) depuis la liste des comptes au lieu d’en créer un autre.',
+        preDossier: (numero) =>
+          `Un compte du portail à cette adresse est lié au pré-dossier ${numero} en attente : traitez d’abord le pré-dossier ${numero} (validation, fusion ou refus), puis créez le compte.`,
+        dossierOuvert: (numero) =>
+          `Un compte du portail à cette adresse est lié au dossier ${numero} : retirez d’abord l’accès au portail du dossier ${numero}, puis créez le compte.`,
+      },
+      audit: (detaches) => ({
+        details: `Compte du portail existant à l’adresse d’un compte du personnel à créer supprimé (${
+          existant.courrielVerifie ? 'adresse vérifiée' : 'adresse non vérifiée'
+        })${detaches > 0 ? ` ; ${detaches} dossier(s) fermé(s) détaché(s)` : ''}`,
+      }),
+    });
   }
 
-  const uid = await idt.creerCompte({
-    courriel: corps.courriel,
-    // La prise de possession se fait par le lien de définition du mot de passe envoyé à cette adresse.
-    courrielVerifie: true,
-    nomAffiche: `${corps.prenom} ${corps.nom}`,
-  });
+  let uid: string;
+  try {
+    uid = await idt.creerCompte({
+      courriel: corps.courriel,
+      // La prise de possession se fait par le lien de définition du mot de passe envoyé à cette adresse.
+      courrielVerifie: true,
+      nomAffiche: `${corps.prenom} ${corps.nom}`,
+    });
+  } catch (e) {
+    // Compte recréé à cette adresse entre-temps (inscription en ligne) : rien n'est créé.
+    if (e instanceof ErreurIdentite && e.code === 'EMAIL_EXISTS') {
+      throw new ErreurHttp('conflit', 'Un compte vient d’être créé à cette adresse. Réessayez.');
+    }
+    throw e;
+  }
 
   const permissions: Permissions | undefined =
     corps.role === 'admin' ? (corps.permissions ?? { ...PERMISSIONS_AUCUNES }) : undefined;
@@ -143,7 +173,9 @@ routesAdminUtilisateurs.post('/', async (c) => {
         acteur,
         action: 'creation',
         cible: { type: 'utilisateur', id: uid },
-        details: `Compte du personnel créé (rôle : ${corps.role})`,
+        details: `Compte du personnel créé (rôle : ${corps.role})${
+          existant ? ', en remplacement du compte du portail existant supprimé' : ''
+        }`,
       }),
     ]);
   } catch (e) {

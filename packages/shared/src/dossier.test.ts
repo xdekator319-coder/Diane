@@ -7,6 +7,7 @@ import {
   calculerAge,
   dateCivile,
   dateConservation,
+  estCompteAutoInscrit,
   genererNumeroDossier,
   nomComplet,
   REGEX_NUMERO_DOSSIER,
@@ -77,5 +78,15 @@ describe('adressePortailConfirmee (T-01)', () => {
   it('la confirmation vaut pour l’adresse actuelle de la fiche, sans casse ni espaces', () => {
     expect(adressePortailConfirmee('portail', ' A@Exemple.test ', { courriel: 'a@exemple.test' })).toBe(true);
     expect(adressePortailConfirmee('portail', 'b@exemple.test', { courriel: 'a@exemple.test' })).toBe(false);
+  });
+});
+
+describe('estCompteAutoInscrit', () => {
+  it('reconnaît seulement un profil créé par l’inscription en ligne', () => {
+    expect(estCompteAutoInscrit({ origine: 'auto_inscription' })).toBe(true);
+    expect(estCompteAutoInscrit({})).toBe(false);
+    expect(estCompteAutoInscrit({ origine: 'autre' })).toBe(false);
+    expect(estCompteAutoInscrit(null)).toBe(false);
+    expect(estCompteAutoInscrit(undefined)).toBe(false);
   });
 });

@@ -170,6 +170,12 @@ export const utilisateurSchema = z.object({
    * par l'API. Écrit uniquement par le serveur (désactivation, réinitialisation MFA).
    */
   jetonsValidesApres: horodatageSchema.optional(),
+  /**
+   * `auto_inscription` : compte créé en ligne par son titulaire (`POST /api/portail/inscription`). Écrit par
+   * l'API seulement, jamais retiré. Un tel compte ne porte jamais qu'un pré-dossier : la validation le supprime
+   * et l'accès au portail s'ouvre ensuite par un compte neuf, sans ce champ. Voir `estCompteAutoInscrit`.
+   */
+  origine: z.literal('auto_inscription').optional(),
 });
 
 export const membreEquipeSchema = z.object({

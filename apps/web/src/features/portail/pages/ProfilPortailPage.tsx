@@ -82,14 +82,16 @@ function Info({ libelle, valeur }: { libelle: string; valeur: ReactNode }) {
 
 /** Mon profil : informations, mot de passe, sécurité, droits sur mes données et déconnexion. */
 export default function ProfilPortailPage() {
-  const { profil, dossierId, dossier, modules, organisme } = usePortail();
+  const { profil, dossierId, dossier, modules, organisme, autoInscrit } = usePortail();
   const seDeconnecter = useDeconnexionSecurisee();
   if (!profil) return <Chargement variante="page" />;
 
   const d = dossier.donnees;
   const telephone = d?.coordonnees.telephones.find((t) => t.principal) ?? d?.coordonnees.telephones[0];
   const adresse = d?.coordonnees.adresse;
-  const peutEcrire = !!d && modules.messagerie.actif;
+  // Les demandes partent par un message : impossible pour un compte auto-inscrit (règles), qui passe par les
+  // coordonnées de l'organisme. Aucune demande ne repose donc sur la seule entrée de journal.
+  const peutEcrire = !!d && modules.messagerie.actif && !autoInscrit;
 
   return (
     <>
@@ -101,7 +103,11 @@ export default function ProfilPortailPage() {
         <Section
           icone={UserRoundIcon}
           titre="Mes informations"
-          description="Pour corriger une information, utilisez « Corriger une information » plus bas."
+          description={
+            peutEcrire
+              ? 'Pour corriger une information, utilisez « Corriger une information » plus bas.'
+              : 'Pour corriger une information, contactez-nous (coordonnées plus bas).'
+          }
         >
           <dl className="grid gap-3 sm:grid-cols-2">
             <Info libelle="Prénom" valeur={d?.identite.prenom ?? profil.prenom} />
@@ -145,7 +151,9 @@ export default function ProfilPortailPage() {
           titre="Mes droits sur mes informations"
           description="Vos informations vous appartiennent. Vous pouvez à tout moment demander à les consulter, à les corriger ou retirer votre accord."
         >
-          {dossierId && <ConsentementActuel dossierId={dossierId} />}
+          {dossierId && (
+            <ConsentementActuel dossierId={dossierId} aRecueillir={d?.consentement?.statut === 'absent'} />
+          )}
           <TelechargementDonnees dossier={d ?? null} />
           {peutEcrire && d ? (
             <DemandesDroits dossier={d} />
@@ -204,11 +212,26 @@ function SectionSecurite() {
   );
 }
 
-function ConsentementActuel({ dossierId }: { dossierId: string }) {
+/**
+ * `aRecueillir` : le résumé du dossier dit « absent » (par exemple après la validation d'une demande déposée
+ * en ligne : l'accord saisi alors n'est pas retenu, l'équipe le recueille avec la personne). La pièce signée
+ * en ligne reste au dossier comme trace, mais elle n'est pas présentée comme l'accord en vigueur.
+ */
+function ConsentementActuel({ dossierId, aRecueillir }: { dossierId: string; aRecueillir: boolean }) {
   const consentements = useConsentements(dossierId);
   if (consentements.chargement)
     return <Chargement variante="lignes" lignes={2} libelle="Chargement de votre accord…" />;
   if (consentements.erreur) return null;
+  if (aRecueillir) {
+    return (
+      <Alert role="status">
+        <AlertTitle>Votre accord</AlertTitle>
+        <AlertDescription>
+          Aucun accord n’est en vigueur pour le moment. Votre équipe le recueillera avec vous.
+        </AlertDescription>
+      </Alert>
+    );
+  }
   const actuel: AvecId<Consentement> | undefined = consentements.donnees.find((c) => !c.revocation);
   const dernierRetire = consentements.donnees.find((c) => c.revocation);
   if (!actuel) {

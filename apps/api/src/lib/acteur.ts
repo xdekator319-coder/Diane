@@ -3,6 +3,7 @@
  */
 import {
   DOMAINES,
+  estCompteAutoInscrit,
   permissionsSchema,
   ROLES,
   type Acteur,
@@ -28,6 +29,8 @@ export interface ActeurApi extends Acteur {
   mfaVerifiee: boolean;
   /** `updateTime` du document `utilisateurs/{uid}` (précondition d'écriture optimiste). */
   majProfil: string;
+  /** Profil créé par l'inscription en ligne (`origine: 'auto_inscription'`, `estCompteAutoInscrit`). */
+  autoInscrit: boolean;
 }
 
 /** Construit l'acteur depuis le document `utilisateurs/{uid}` (valeurs hostiles neutralisées). */
@@ -56,6 +59,7 @@ export function acteurDepuisDoc(
     claimRole: jeton.role,
     mfaVerifiee: jeton.secondFacteur === 'totp',
     majProfil: doc.majLe,
+    autoInscrit: estCompteAutoInscrit(d),
   };
 }
 

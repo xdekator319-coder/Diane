@@ -4,6 +4,7 @@
  * Abonnements Firestore du portail. Chaque requête respecte exactement les filtres exigés par les
  * règles (sinon Firestore refuse la requête entière) et se coupe dès que le module concerné est fermé.
  */
+import { estCompteAutoInscrit } from '@diane/shared';
 import { limit, orderBy, query, Timestamp, where } from 'firebase/firestore';
 import { useMemo, useState } from 'react';
 
@@ -24,6 +25,11 @@ export function usePortail() {
     profil,
     dossierId,
     dossier,
+    /**
+     * Compte auto-inscrit (titulaire d'un pré-dossier, ou sans dossier) : ni message, ni notification, ni
+     * entrée de journal écrits directement (règles) ; la messagerie s'ouvre avec le compte définitif.
+     */
+    autoInscrit: estCompteAutoInscrit(profil),
     modules,
     organisme: config.organisme,
     peut,

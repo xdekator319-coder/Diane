@@ -4,12 +4,18 @@
  * POST   /api/portail/inscription                 public (module autoInscription) — réponse neutre
  * POST   /api/portail/pre-demande                 bénéficiaire sans dossier, adresse vérifiée — pré-dossier +
  *                                                 détection de doublons
+ * POST   /api/portail/journal                     compte auto-inscrit seulement (403 sinon) — l'API écrit l'entrée
+ *                                                 de journal pour lui (N-07 : il n'écrit rien directement dans
+ *                                                 Firestore) ; acteur, dossier et date fixés par l'API ; plafond
+ *                                                 quotidien par compte (`LIMITES.journalPortailUid`, 429)
  * POST   /api/portail/acces/adresse               personnel rédacteur de la fiche — confirme, par un acte distinct
  *                                                 et journalisé, l'adresse d'un dossier venu du portail avec la
  *                                                 personne (T-01 ; `interne/controle.adressePortail`)
  * POST   /api/portail/acces                       personnel rédacteur de la fiche — crée et lie un compte bénéficiaire
  *                                                 NEUF à l'adresse de la fiche (N-15) ; un compte existant n'est
- *                                                 jamais réutilisé : il est supprimé puis remplacé (R-03, R-07) ;
+ *                                                 jamais réutilisé : il est supprimé puis remplacé (R-03, R-07),
+ *                                                 sauf compte lié à un autre dossier ouvert ou à un pré-dossier
+ *                                                 en attente (409 qui en donne le numéro, T-07a) ;
  *                                                 dossier venu du portail : 409 tant que l'adresse n'est pas
  *                                                 confirmée (T-01), y compris pour renvoyer l'invitation
  * POST   /api/portail/acces/retrait               même rédacteur, ou validation des pré-dossiers sur un
@@ -41,11 +47,13 @@ import {
   requeteAccesPortailSchema,
   requeteConfirmationAdressePortailSchema,
   requeteInscriptionSchema,
+  requeteJournalPortailSchema,
   requeteRetraitAccesPortailSchema,
   requetePreDemandeSchema,
   requeteReservationSchema,
   reponseAccesPortailSchema,
   reponseConfirmationAdressePortailSchema,
+  reponseJournalPortailSchema,
   reponseRetraitAccesPortailSchema,
   ROLES_PERSONNEL,
   reponsePreDemandeSchema,
@@ -70,8 +78,10 @@ import {
   ecrituresAnnulationReservations,
   estReservationEnLigneActive,
   neutralisationPreDossier,
+  STATUTS_LIEN_OUVERT,
   STATUTS_RDV_ACTIFS,
   supprimerCompteAuth,
+  supprimerCompteBeneficiaireLibre,
   validerParLots,
 } from '../lib/comptes-portail';
 import { contexteDossier, dossierDepuisDoc, type DossierServeur } from '../lib/dossiers';
@@ -507,17 +517,46 @@ routesPortail.post('/pre-demande', authentifier(), exigerRole('beneficiaire'), a
 });
 
 // ---------------------------------------------------------------------------
+// Journal d'un compte auto-inscrit (N-07)
+// ---------------------------------------------------------------------------
+
+routesPortail.post('/journal', authentifier(), exigerRole('beneficiaire'), async (c) => {
+  const a = c.var.acteur;
+  // Les autres bénéficiaires écrivent leurs entrées directement (règles Firestore) ; un compte auto-inscrit
+  // ne le peut pas : l'API écrit pour lui, plafonnée.
+  if (!a.autoInscrit) throw new ErreurHttp('acces_refuse');
+  const corps = await lireJson(c, requeteJournalPortailSchema);
+  const cible =
+    corps.cibleType === 'utilisateur'
+      ? { type: 'utilisateur', id: a.uid }
+      : a.dossierId
+        ? { type: corps.cibleType, ...(corps.cibleId ? { id: corps.cibleId } : {}), dossierId: a.dossierId }
+        : null;
+  if (!cible) throw new ErreurHttp('conflit', 'Aucun dossier n’est associé à votre compte.');
+  const fs = firestoreServeur(c.env);
+  await verifierLimite(c.env, fs, LIMITES.journalPortailUid, a.uid);
+  // Acteur, dossier et date fixés par l'API (`ecritureAudit` : heure du serveur, `source: 'serveur'`).
+  await fs.ecrireLot([
+    ecritureAudit({
+      acteur: a,
+      action: corps.action,
+      cible,
+      ...(corps.details ? { details: corps.details } : {}),
+    }),
+  ]);
+  return c.json(reponseJournalPortailSchema.parse({ ok: true }));
+});
+
+// ---------------------------------------------------------------------------
 // Accès au portail pour un dossier existant
 // ---------------------------------------------------------------------------
 
-/** Statuts d'un dossier dont le compte lié ne peut pas être supprimé pour en ouvrir un autre. */
-const STATUTS_LIEN_OUVERT: readonly string[] = ['actif', 'en_attente', 'pre_dossier'];
-
 /**
  * R-03, R-07 : supprime le compte existant à l'adresse de la fiche (profil puis compte d'authentification)
- * pour qu'un compte neuf soit créé. Refus (409, rien de modifié) : compte du personnel, compte lié à un
- * pré-dossier en attente ou à un autre dossier actif ou en attente. Les dossiers refusés, clos ou archivés qui
- * le référencent encore sont détachés (`beneficiaireUid: null`) dans le même commit que la suppression du profil.
+ * pour qu'un compte neuf soit créé (`supprimerCompteBeneficiaireLibre`). Refus (409, rien de modifié) : compte
+ * du personnel, compte lié à un pré-dossier en attente ou à un autre dossier actif ou en attente (T-07a : le
+ * message nomme le numéro du dossier en cause). Les dossiers refusés, clos ou archivés qui le référencent encore
+ * sont détachés (`beneficiaireUid: null`) dans le même commit que la suppression du profil.
  */
 async function supprimerCompteExistant(
   fs: Firestore,
@@ -526,70 +565,21 @@ async function supprimerCompteExistant(
   dossier: DossierServeur,
   a: ActeurApi,
 ): Promise<void> {
-  const [profil, lies] = await Promise.all([
-    fs.lire(`utilisateurs/${compte.uid}`),
-    fs.requete({
-      collection: 'dossiers',
-      filtres: [['beneficiaireUid', '==', compte.uid]],
-      champs: ['statut', 'beneficiaireUid'],
-      limite: 20,
-    }),
-  ]);
-  if (
-    (profil && profil.donnees.role !== 'beneficiaire') ||
-    (ROLES_PERSONNEL as readonly unknown[]).includes(compte.revendications.role)
-  ) {
-    throw new ErreurHttp('conflit', 'Cette adresse appartient à un compte du personnel.');
-  }
-  if (lies.some((d) => d.donnees.statut === 'pre_dossier')) {
-    throw new ErreurHttp(
-      'conflit',
-      'Un pré-dossier en attente est lié au compte existant à cette adresse : traitez-le d’abord (validation, fusion ou refus).',
-    );
-  }
-  if (lies.some((d) => STATUTS_LIEN_OUVERT.includes(String(d.donnees.statut)))) {
-    throw new ErreurHttp('conflit', 'Le compte existant à cette adresse est lié à un autre dossier.');
-  }
-  const ecritures: Ecriture[] = [];
-  // Précondition : un profil modifié entre-temps (pré-demande en cours) n'est pas supprimé.
-  if (profil) {
-    ecritures.push({ type: 'supprimer', chemin: profil.chemin, precondition: { majLe: profil.majLe } });
-  }
-  for (const d of lies) {
-    ecritures.push({
-      type: 'modifier',
-      chemin: d.chemin,
-      champs: { beneficiaireUid: null, modifieLe: HEURE_SERVEUR, modifiePar: a.uid },
-      precondition: { majLe: d.majLe },
-    });
-  }
-  ecritures.push(
-    ecritureAudit({
-      acteur: a,
-      action: 'suppression',
-      cible: { type: 'utilisateur', id: compte.uid, dossierId: dossier.id },
+  await supprimerCompteBeneficiaireLibre(fs, idt, compte, {
+    acteur: a,
+    refus: {
+      personnel: 'Cette adresse appartient à un compte du personnel.',
+      preDossier: (numero) =>
+        `Un pré-dossier en attente (${numero}) est lié au compte existant à cette adresse : traitez-le d’abord (validation, fusion ou refus).`,
+      dossierOuvert: (numero) => `Le compte existant à cette adresse est lié à un autre dossier (${numero}).`,
+    },
+    audit: (detaches) => ({
+      dossierId: dossier.id,
       details: `Compte du portail existant à l’adresse de la fiche supprimé (${
         compte.courrielVerifie ? 'adresse vérifiée' : 'adresse non vérifiée'
-      }) avant l’ouverture d’un compte neuf${lies.length > 0 ? ` ; ${lies.length} dossier(s) fermé(s) détaché(s)` : ''}`,
+      }) avant l’ouverture d’un compte neuf${detaches > 0 ? ` ; ${detaches} dossier(s) fermé(s) détaché(s)` : ''}`,
     }),
-  );
-  try {
-    await fs.ecrireLot(ecritures);
-  } catch (e) {
-    if (e instanceof ErreurFirestore && e.estConflit) {
-      throw new ErreurHttp('conflit', 'Le compte existant a été modifié entre-temps. Réessayez.');
-    }
-    throw e;
-  }
-  try {
-    await supprimerCompteAuth(idt, compte.uid);
-  } catch {
-    // Profil déjà supprimé : le compte n'ouvre plus rien ; un nouvel essai le retrouvera et le supprimera.
-    throw new ErreurHttp(
-      'service_indisponible',
-      'Le compte existant n’a pas pu être supprimé : aucun compte n’a été ouvert. Réessayez.',
-    );
-  }
+  });
 }
 
 /** Chemin du document de contrôle d'un dossier (écrit par l'API seulement). */

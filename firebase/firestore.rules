@@ -80,7 +80,9 @@ service cloud.firestore {
     //   satisfait, (bénéficiaire) que le courriel du jeton est celui du profil, vérifié si un dossier est lié
     //   (courrielConcordant) ; sinon 'refuse' (aucune capacité).
     //   Le bénéficiaire n'a pas de 2FA exigé.
-    // - perm : permissions granulaires (admin) ; poles ; dossierId (bénéficiaire).
+    // - perm : permissions granulaires (admin) ; poles ; dossierId (bénéficiaire) ;
+    //   origine : `utilisateurs/{uid}.origine` écrit par l'API seule ('auto_inscription' : compte créé en ligne par
+    //   la personne elle-même ; '' sinon). N-07 : un tel compte ne crée ni message, ni entrée d'audit, ni notification.
     // Non connecté ou sans document utilisateurs/{uid} : l'évaluation échoue => refus.
     function profil() {
       let u = moi();
@@ -90,16 +92,21 @@ service cloud.firestore {
         && (u.get('jetonsValidesApres', null) == null
             // auth_time (s) >= secondes entières de la révocation : même comparaison que l'API (lib/auth.ts).
             || request.auth.token.get('auth_time', 0) * 1000 > u.jetonsValidesApres.toMillis() - 1000);
+      // Rôle du personnel : `matches` (correspondance de la chaîne entière) au lieu d'une liste littérale, pour
+      // compenser le coût du champ `origine` (budget). Un rôle non textuel (égal au claim, sinon `concordant` est
+      // faux et `matches` n'est pas évalué) fait échouer profil() : refus partout, jamais plus permissif que le
+      // rôle 'refuse' que rendait la liste (une erreur n'est jamais « vraie », même sous une négation).
       let valide = concordant
         && (r == 'beneficiaire'
             ? courrielConcordant(u)
-            : (r in ['superadmin', 'admin', 'intervenant', 'accueil', 'benevole'] && mfaOk()));
+            : (r.matches('superadmin|admin|intervenant|accueil|benevole') && mfaOk()));
       return {
         'uid': request.auth.uid,
         'role': valide ? r : 'refuse',
         'perm': u.get('permissions', {}),
         'poles': u.get('poles', []),
-        'dossierId': u.get('dossierId', null)
+        'dossierId': u.get('dossierId', null),
+        'origine': u.get('origine', '')
       };
     }
 
@@ -390,9 +397,12 @@ service cloud.firestore {
       // d'accès/rectification/retrait), toujours sur SON dossier ou son propre compte ; détails courts.
       // N-07 : un bénéficiaire sans dossier lié (`dossierId` absent : compte auto-inscrit) ne crée aucune entrée,
       // pas même sur la cible `utilisateur` (écritures sans plafond) ; ses actions sont journalisées par l'API.
+      // N-07 (passe auto-inscription) : un compte auto-inscrit (`origine: 'auto_inscription'`), même titulaire d'un
+      // pré-dossier, n'en crée aucune non plus ; l'API journalise à sa place.
       function actionBeneficiaire(p, n) {
         return beneficiaire(p)
           && p.dossierId is string
+          && p.origine != 'auto_inscription'
           && ((n.action == 'creation' && n.cible.type in ['document', 'message'])
               || (n.action == 'modification' && n.cible.type in ['utilisateur', 'droits', 'consentement'])
               // S-29 : téléchargement par le bénéficiaire de la copie de SES données (droit d'accès).
@@ -480,6 +490,7 @@ service cloud.firestore {
       // get() : utilisateurs/{uid}, dossiers/{dossierId}, config/portail.
       function notificationBeneficiaire(p, n) {
         return beneficiaire(p)
+          && p.origine != 'auto_inscription'
           && socleNotification(p, n)
           && n.type == 'message'
           && texteRequis(n.titre, 120)
@@ -497,9 +508,15 @@ service cloud.firestore {
       allow read: if destinataire(profil(), resource.data);
       allow create: if notificationPersonnel(profil(), request.resource.data)
         || notificationBeneficiaire(profil(), request.resource.data);
-      allow update: if destinataire(profil(), resource.data)
-        && modifies(resource.data, request.resource.data).hasOnly(['lu'])
-        && request.resource.data.lu is bool;
+      // N-07 : un compte auto-inscrit ne fait que marquer « lu » une notification non lue (une écriture par
+      // notification reçue, jamais répétable) ; les autres destinataires basculent `lu` librement.
+      function majLu(p, a, n) {
+        return destinataire(p, a)
+          && modifies(a, n).hasOnly(['lu'])
+          && n.lu is bool
+          && (p.origine != 'auto_inscription' || (a.lu == false && n.lu == true));
+      }
+      allow update: if majLu(profil(), resource.data, request.resource.data);
       allow delete: if destinataire(profil(), resource.data);
     }
 
@@ -1265,8 +1282,12 @@ service cloud.firestore {
         }
         // S-17 : `auteurNom` = « prénom nom » du profil. Q-20 : aucun nouveau message sur un dossier clos,
         // archivé ou refusé (marquer « lu » reste possible : accusé de lecture, pas une modification du fil).
+        // N-07 : un compte auto-inscrit (`origine: 'auto_inscription'`, titulaire d'un pré-dossier) ne crée aucun
+        // message (auteur non vérifié, écritures sans plafond) ; il lit le fil et marque « lu » (lectureMarquee).
+        // `acces` recopié avec cette condition dans la branche du titulaire : aucun coût pour le personnel.
         function creation(p, d, n) {
-          return acces(p, d)
+          return (superadmin(p) || adminNiv(p, 'dossiers', 2) || intervenantEquipe(p, d)
+                  || (proprietaire(p, d) && p.origine != 'auto_inscription' && moduleActif('messagerie')))
             && ouvert(d)
             && cles(n, ['auteurId', 'auteurRole', 'auteurNom', 'contenu', 'creeLe', 'luPar'])
             && n.auteurId == p.uid

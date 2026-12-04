@@ -461,6 +461,33 @@ export const requeteConfirmationAdressePortailSchema = z
 export type RequeteConfirmationAdressePortail = z.input<typeof requeteConfirmationAdressePortailSchema>;
 export const reponseConfirmationAdressePortailSchema = reponseOkSchema;
 
+/**
+ * POST /api/portail/journal — compte auto-inscrit seulement (`estCompteAutoInscrit`, 403 sinon). Un tel compte
+ * n'écrit aucune entrée de journal directement dans Firestore (N-07) : l'API l'écrit pour lui, dans la limite
+ * d'un plafond quotidien par compte (429 au-delà). Couples admis, comme pour les autres bénéficiaires dans les
+ * règles : `creation` d'un `document` ; `modification` de `utilisateur`, `droits` ou `consentement` ; `export`
+ * de `droits`. La cible est toujours le compte de l'appelant (`utilisateur`) ou SON dossier (les autres types,
+ * 409 sans dossier lié) : le client ne choisit ni l'acteur, ni le dossier, ni la date.
+ */
+export const requeteJournalPortailSchema = z
+  .object({
+    action: z.enum(['creation', 'modification', 'export']),
+    cibleType: z.enum(['document', 'utilisateur', 'droits', 'consentement']),
+    /** Identifiant de la pièce ou du consentement visé ; ignoré pour `utilisateur` (toujours l'appelant). */
+    cibleId: z.string().trim().min(1).max(200).optional(),
+    /** Jamais de renseignement personnel. */
+    details: z.string().trim().max(500).optional(),
+  })
+  .refine(
+    (v) =>
+      (v.action === 'creation' && v.cibleType === 'document') ||
+      (v.action === 'modification' && v.cibleType !== 'document') ||
+      (v.action === 'export' && v.cibleType === 'droits'),
+    { path: ['cibleType'], message: 'Action non admise pour cette cible.' },
+  );
+export type RequeteJournalPortail = z.input<typeof requeteJournalPortailSchema>;
+export const reponseJournalPortailSchema = reponseOkSchema;
+
 /** POST /api/portail/reservations */
 export const requeteReservationSchema = z.object({
   creneauId: idDocumentSchema,

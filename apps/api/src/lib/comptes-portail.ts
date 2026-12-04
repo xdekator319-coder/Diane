@@ -19,12 +19,13 @@
  * T-02 : `neutraliserCompteSuspect` désactive un compte bénéficiaire dont l'adresse a changé hors de Diane ou
  * n'est pas vérifiée alors qu'un dossier y est lié (à la connexion et par la tâche quotidienne).
  */
-import { ID_SUR } from '@diane/shared';
+import { ID_SUR, ROLES_PERSONNEL } from '@diane/shared';
 
 import { normaliserCourriel } from './acteur';
-import { ecritureAudit } from './audit';
+import { ecritureAudit, type EntreeAuditServeur } from './audit';
 import type { DossierServeur } from './dossiers';
-import { ErreurIdentite, type Identite } from './identite';
+import { ErreurHttp } from './erreurs';
+import { ErreurIdentite, type CompteAuth, type Identite } from './identite';
 import {
   ErreurFirestore,
   HEURE_SERVEUR,
@@ -248,6 +249,107 @@ export const STATUTS_RDV_ACTIFS: readonly string[] = ['planifie', 'confirme'];
 /** Rendez-vous réservé en ligne (par un compte du portail) et encore actif. */
 export const estReservationEnLigneActive = (r: DocFs): boolean =>
   r.donnees.reserveEnLigne === true && STATUTS_RDV_ACTIFS.includes(String(r.donnees.statut));
+
+/** Statuts d'un dossier dont le compte lié ne peut pas être supprimé (pré-dossier en attente, dossier ouvert). */
+export const STATUTS_LIEN_OUVERT: readonly string[] = ['actif', 'en_attente', 'pre_dossier'];
+
+/** Messages des refus (409) de `supprimerCompteBeneficiaireLibre`, propres à chaque appelant. */
+export interface RefusSuppressionCompte {
+  /** Compte du personnel (profil non bénéficiaire, ou rôle du personnel dans les revendications). */
+  personnel: string;
+  /** Compte lié à un pré-dossier en attente (numéro du pré-dossier). */
+  preDossier: (numero: string) => string;
+  /** Compte lié à un dossier actif ou en attente (numéro du dossier). */
+  dossierOuvert: (numero: string) => string;
+}
+
+/**
+ * R-03, R-07, T-07b : supprime un compte existant à une adresse (profil puis compte d'authentification) pour
+ * qu'un compte neuf y soit créé (« Accès au portail », création d'un compte du personnel). Seul un compte
+ * bénéficiaire libre est supprimé ; refus (409, rien de modifié) : compte du personnel, compte lié à un
+ * pré-dossier en attente ou à un dossier actif ou en attente (messages de l'appelant, avec le numéro). Un compte
+ * d'authentification sans profil ni rôle du personnel (orphelin, R-08) est supprimé aussi. Les dossiers
+ * refusés, clos ou archivés qui le référencent encore sont détachés (`beneficiaireUid: null`) dans le même
+ * commit que la suppression du profil et l'entrée de journal (`audit(detaches)`).
+ * Coût : 2 lectures (profil, dossiers liés) groupées en parallèle, un commit, une suppression du compte.
+ */
+export async function supprimerCompteBeneficiaireLibre(
+  fs: Firestore,
+  idt: Identite,
+  compte: CompteAuth,
+  o: {
+    acteur: EntreeAuditServeur['acteur'];
+    refus: RefusSuppressionCompte;
+    /** Entrée de journal (sans adresse) ; `detaches` : dossiers fermés détachés. */
+    audit: (detaches: number) => { details: string; dossierId?: string };
+  },
+): Promise<void> {
+  const [profil, lies] = await Promise.all([
+    fs.lire(`utilisateurs/${compte.uid}`),
+    fs.requete({
+      collection: 'dossiers',
+      filtres: [['beneficiaireUid', '==', compte.uid]],
+      champs: ['statut', 'beneficiaireUid', 'numero'],
+      limite: 20,
+    }),
+  ]);
+  if (
+    (profil && profil.donnees.role !== 'beneficiaire') ||
+    (ROLES_PERSONNEL as readonly unknown[]).includes(compte.revendications.role)
+  ) {
+    throw new ErreurHttp('conflit', o.refus.personnel);
+  }
+  const numero = (d: DocFs): string =>
+    typeof d.donnees.numero === 'string' && d.donnees.numero ? d.donnees.numero : d.id;
+  const preDossier = lies.find((d) => d.donnees.statut === 'pre_dossier');
+  if (preDossier) throw new ErreurHttp('conflit', o.refus.preDossier(numero(preDossier)));
+  const ouvert = lies.find((d) => STATUTS_LIEN_OUVERT.includes(String(d.donnees.statut)));
+  if (ouvert) throw new ErreurHttp('conflit', o.refus.dossierOuvert(numero(ouvert)));
+
+  const ecritures: Ecriture[] = [];
+  // Précondition : un profil modifié entre-temps (pré-demande en cours) n'est pas supprimé.
+  if (profil) {
+    ecritures.push({ type: 'supprimer', chemin: profil.chemin, precondition: { majLe: profil.majLe } });
+  }
+  for (const d of lies) {
+    ecritures.push({
+      type: 'modifier',
+      chemin: d.chemin,
+      champs: { beneficiaireUid: null, modifieLe: HEURE_SERVEUR, modifiePar: o.acteur.uid },
+      precondition: { majLe: d.majLe },
+    });
+  }
+  const audit = o.audit(lies.length);
+  ecritures.push(
+    ecritureAudit({
+      acteur: o.acteur,
+      action: 'suppression',
+      cible: {
+        type: 'utilisateur',
+        id: compte.uid,
+        ...(audit.dossierId ? { dossierId: audit.dossierId } : {}),
+      },
+      details: audit.details,
+    }),
+  );
+  try {
+    await fs.ecrireLot(ecritures);
+  } catch (e) {
+    if (e instanceof ErreurFirestore && e.estConflit) {
+      throw new ErreurHttp('conflit', 'Le compte existant a été modifié entre-temps. Réessayez.');
+    }
+    throw e;
+  }
+  try {
+    await supprimerCompteAuth(idt, compte.uid);
+  } catch {
+    // Profil déjà supprimé : le compte n'ouvre plus rien ; un nouvel essai le retrouvera et le supprimera.
+    throw new ErreurHttp(
+      'service_indisponible',
+      'Le compte existant n’a pas pu être supprimé : aucun compte n’a été ouvert. Réessayez.',
+    );
+  }
+}
 
 /**
  * Supprime un compte d'authentification. Compte déjà absent toléré (renvoie `false`).

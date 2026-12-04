@@ -102,6 +102,8 @@ export interface Acteur {
    * dossier ; le compte auto-inscrit sans dossier peut ne pas l'avoir.
    */
   courrielVerifie?: boolean;
+  /** `utilisateurs/{uid}.origine` (écrit par l'API seule) : 'auto_inscription' pour un compte créé en ligne. */
+  origine?: string;
 }
 
 const perms = (
@@ -144,10 +146,25 @@ export const ACTEURS = {
   benevole: { uid: 'benevole', role: 'benevole' },
   beneficiaire: { uid: 'benef', role: 'beneficiaire', mfa: false, dossierId: 'D1' },
   autreBeneficiaire: { uid: 'benef-autre', role: 'beneficiaire', mfa: false, dossierId: 'D2' },
-  /** Compte du portail lié au pré-dossier P1 (courriel du profil = `coordonnees.courriel` de P1). */
-  beneficiairePre: { uid: 'benef-pre', role: 'beneficiaire', mfa: false, dossierId: 'P1' },
+  /**
+   * Compte auto-inscrit (`origine: 'auto_inscription'`) lié au pré-dossier P1 qu'il a déposé (courriel du profil =
+   * `coordonnees.courriel` de P1). Les bénéficiaires `benef` et `benef-autre` ont un compte créé par le personnel.
+   */
+  beneficiairePre: {
+    uid: 'benef-pre',
+    role: 'beneficiaire',
+    mfa: false,
+    dossierId: 'P1',
+    origine: 'auto_inscription',
+  },
   /** Compte du portail auto-inscrit, sans dossier lié (`dossierId` absent), adresse non encore confirmée. */
-  beneficiaireSansDossier: { uid: 'benef-sans', role: 'beneficiaire', mfa: false, courrielVerifie: false },
+  beneficiaireSansDossier: {
+    uid: 'benef-sans',
+    role: 'beneficiaire',
+    mfa: false,
+    courrielVerifie: false,
+    origine: 'auto_inscription',
+  },
   /** Intervenant de l'équipe de D1 connecté SANS second facteur. */
   sans2fa: { uid: 'interv-equipe', role: 'intervenant', mfa: false },
   superadminSans2fa: { uid: 'superadmin', role: 'superadmin', mfa: false },
@@ -267,6 +284,7 @@ export async function amorcer(
         ...(a.permissions ? { permissions: a.permissions } : {}),
         ...(a.poles ? { poles: a.poles } : {}),
         ...(a.dossierId ? { dossierId: a.dossierId } : {}),
+        ...(a.origine ? { origine: a.origine } : {}),
         creeLe: maintenant(),
         creePar: 'superadmin',
         modifieLe: maintenant(),

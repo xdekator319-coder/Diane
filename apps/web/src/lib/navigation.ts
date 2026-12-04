@@ -52,6 +52,12 @@ export interface EntreeRoute {
   libelle: string;
   icone: LucideIcon;
   autorise: (ctx: ContexteNavigation) => boolean;
+  /**
+   * Accès direct à la route, s'il est plus large que son affichage dans la navigation (`autorise`).
+   * Ex. « Ma demande » : masquée une fois la demande déposée, mais la page reste ouverte pour afficher
+   * l'état de la demande et ramener la personne à l'accueil, au lieu d'un « Accès refusé ».
+   */
+  accessible?: (ctx: ContexteNavigation) => boolean;
   /** Section de la barre latérale ; `null` = route protégée hors navigation. */
   section: 'principal' | 'administration' | null;
   /** Ordre de priorité dans la barre basse mobile (les 4 plus petits sont affichés). */
@@ -223,6 +229,9 @@ export const ROUTES_PORTAIL: EntreeRoute[] = [
     libelle: 'Ma demande',
     icone: FileCheck2Icon,
     autorise: (ctx) => moduleActif(ctx, 'autoInscription') && !ctx.dossierId,
+    // Demande déjà déposée (profil rafraîchi avec `dossierId`, y compris depuis un autre onglet ou appareil) :
+    // la page renvoie vers l'accueil du portail, qui affiche l'état de la demande.
+    accessible: (ctx) => moduleActif(ctx, 'autoInscription') || !!ctx.dossierId,
     section: 'principal',
     prioriteMobile: 2,
   },
@@ -280,14 +289,18 @@ export function routePourChemin(routes: readonly EntreeRoute[], chemin: string):
   return meilleure;
 }
 
-/** Vrai si le chemin est autorisé (route inconnue → vrai : la page 404 s'affichera). */
+/**
+ * Vrai si le chemin est autorisé (route inconnue → vrai : la page 404 s'affichera). Utilise `accessible`
+ * quand la route le définit, sinon `autorise`.
+ */
 export function cheminAutorise(
   routes: readonly EntreeRoute[],
   chemin: string,
   ctx: ContexteNavigation,
 ): boolean {
   const r = routePourChemin(routes, chemin);
-  return r ? r.autorise(ctx) : true;
+  if (!r) return true;
+  return (r.accessible ?? r.autorise)(ctx);
 }
 
 /** Entrées visibles d'une section. */

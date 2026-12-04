@@ -90,6 +90,29 @@ describe('navigation', () => {
     );
   });
 
+  it('« Ma demande » déjà déposée : page accessible (état de la demande), mais masquée de la navigation', () => {
+    const autoInscription = {
+      ...DEFAUT_CONFIG_PORTAIL,
+      modules: {
+        ...DEFAUT_CONFIG_PORTAIL.modules,
+        autoInscription: { actif: true, domaines: [], quotaMensuel: null },
+      },
+    };
+    // Profil rafraîchi avec le pré-dossier (dépôt depuis cet écran, un autre onglet ou un autre appareil).
+    const deposee = { ...contexte('beneficiaire', { dossierId: 'pd1' }), portail: autoInscription };
+    expect(cheminAutorise(ROUTES_PORTAIL, '/portail/pre-demande/', deposee)).toBe(true);
+    expect(entreesVisibles(ROUTES_PORTAIL, 'principal', deposee).map((e) => e.href)).not.toContain(
+      '/portail/pre-demande/',
+    );
+    expect(entreesMobile(ROUTES_PORTAIL, deposee, 5).map((e) => e.href)).not.toContain(
+      '/portail/pre-demande/',
+    );
+    // Module fermé ensuite : la personne qui a un dossier n'a toujours pas d'« Accès refusé ».
+    expect(
+      cheminAutorise(ROUTES_PORTAIL, '/portail/pre-demande/', contexte('beneficiaire', { dossierId: 'd1' })),
+    ).toBe(true);
+  });
+
   it('garde « Documents » accessible quand le dépôt est fermé : lire n’est pas déposer (Q-27)', () => {
     const depotFerme = {
       ...DEFAUT_CONFIG_PORTAIL,
