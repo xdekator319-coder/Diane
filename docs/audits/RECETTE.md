@@ -197,3 +197,12 @@ la base de production, comme les autres formes de requête ajoutées.
 
 Non vérifié : le comportement du service d'authentification réel sur les codes d'action (T-02), l'envoi réel des
 courriels, la simultanéité sur le Worker de production, le budget des règles en production.
+
+### Contrôle en production après le déploiement (troisième relecture)
+
+Lectures sans effet seulement. Pages d'accueil, de connexion et d'inscription : 200. `GET /api/public/config`
+répond 200 et annonce `autoInscription` désactivé. Sans jeton, les routes d'accès au portail, de confirmation de
+l'adresse, de retrait et de fusion répondent 401. Règles et Worker déployés ; intégration continue au vert.
+
+Non vérifié en production : les parcours connectés, faute de données et pour ne rien y écrire ; les tâches
+planifiées n'y ont pas encore tourné avec ce code (première exécution quotidienne à surveiller dans `systeme/taches`).
