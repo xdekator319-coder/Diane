@@ -235,3 +235,17 @@ Observations sans correctif : sur la fiche d'un dossier validé, une réservatio
 venir » avec la mention « Annulé » ; en local, deux liens de mot de passe sont émis à la création d'un compte (le
 second sert à l'affichage du lien en développement et n'existe pas en production) ; le compte bénéficiaire des données
 de démonstration n'est lié à aucun dossier ; l'enregistrement du service worker échoue dans le navigateur d'essai.
+
+### Contrôle en production après le déploiement (passe auto-inscription)
+
+Le 4 décembre 2026, après le déploiement du Worker et des règles : pages d'accueil, de connexion, du portail et
+d'inscription en 200 ; sans jeton, `POST /api/portail/journal` et `GET /api/moi` répondent 401.
+
+Le module `autoInscription` a ensuite été **activé en production**, à la demande du propriétaire, par une écriture
+unique dans `config/portail` (seul le drapeau `actif` change ; quota mensuel et domaines inchangés) accompagnée d'une
+entrée au journal d'audit, faite hors de l'interface avec les droits d'administration du projet. Vérifié ensuite : la
+configuration publique annonce le module actif ; `POST /api/portail/inscription` avec un corps vide répond 400
+(validation) et non plus « module inactif ».
+
+Non vérifié en production : aucune inscription réelle n'y a été faite. Le premier essai par l'organisme vérifiera
+l'envoi réel du courriel de confirmation d'adresse et du lien de mot de passe, ainsi que les parcours connectés.

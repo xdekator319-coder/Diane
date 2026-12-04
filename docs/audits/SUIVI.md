@@ -24,7 +24,7 @@ Règle pour la suite :
   module), ou décision du propriétaire.
 
 Auto-inscription : par décision du propriétaire, le module `autoInscription` est **activé pour la phase d'essai par
-l'organisme récipiendaire**. Sa mise en veilleuse sera décidée au lancement public. Une dernière passe de correctifs,
+l'organisme récipiendaire** (en production depuis le 4 décembre 2026, après le déploiement de la passe). Sa mise en veilleuse sera décidée au lancement public. Une dernière passe de correctifs,
 bornée et sans relecture ouverte à la suite, traite les défauts de ce parcours qu'un tiers peut exploiter seul (voir
 « Passe auto-inscription »). Les réserves des relectures sur ce module restent consignées ci-dessous ; elles valent
 surtout pour des données réelles de personnes à risque.
