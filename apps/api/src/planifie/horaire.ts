@@ -6,6 +6,8 @@
  *   Destinataires : le dossier du rendez-vous et les participants d'un rendez-vous de groupe (Q-16).
  *   - courriel seulement si le dossier a choisi `preferenceContact: 'courriel'`, a un consentement
  *     `valide` et une adresse — compte du portail ou non (S-15, Q-02) ; jamais de lieu ni de motif ;
+ *     dossier venu du portail (`canal: 'portail'`) : seulement si l'adresse de la fiche a été confirmée avec
+ *     la personne (`interne/controle.adressePortail`, T-01 / T-03 ; lecture groupée de ces seuls contrôles) ;
  *     jamais pour un rendez-vous masqué au portail (`visiblePortail: false`, N-08) ;
  *   - notification au portail seulement si le rendez-vous est visible au portail (`visiblePortail`).
  *   Chaque envoi porte une clé d'idempotence (`rappel-{rdv}-{seuil}-{début}-{dossier}`) : une reprise ne
@@ -16,8 +18,10 @@
  *
  * Requêtes filtrées côté serveur (`statut in [...]`, index `statut+debut` et `statut+fin`, Q-13) ;
  * étapes isolées (`Promise.allSettled`, Q-22). Sous-requêtes : jeton (≤ 1) + configs (1) + 2 requêtes +
- * dossiers (⌈n/100⌉) + courriels (≤ MAX) + commits + suivi (1).
+ * dossiers (⌈n/100⌉) + contrôles des dossiers du portail (⌈m/100⌉) + courriels (≤ MAX) + commits + suivi (1).
  */
+import { adressePortailConfirmee } from '@diane/shared';
+
 import { gabaritRappelRendezVous, ecritureJournalCourriel, fournisseurCourriel } from '../courriel';
 import type { Env } from '../env';
 import { lireConfigs } from '../lib/config';
@@ -50,6 +54,8 @@ export interface BilanHoraire {
 interface InfoDossier {
   courriel: string | null;
   beneficiaireUid: string | null;
+  /** Canal du dossier (`portail` : adresse à confirmer avant tout courriel, T-03). */
+  canal: unknown;
 }
 
 /** Le dossier accepte les rappels par courriel (S-15 / Q-02). */
@@ -67,6 +73,7 @@ function infoDossier(doc: DocFs | null | undefined): InfoDossier {
   return {
     courriel,
     beneficiaireUid: typeof d.beneficiaireUid === 'string' && d.beneficiaireUid ? d.beneficiaireUid : null,
+    canal: d.canal,
   };
 }
 
@@ -157,6 +164,29 @@ export async function tacheHoraire(env: Env, o: OptionsHoraire = {}): Promise<Bi
     for (let i = 0; i < ids.length; i += 100) {
       const docs = await fs.lireLot(ids.slice(i, i + 100).map((id) => `dossiers/${id}`));
       for (const [chemin, doc] of docs) infos.set(chemin.split('/')[1]!, infoDossier(doc));
+    }
+    // T-01 / T-03 : un dossier venu du portail ne reçoit aucun courriel tant que son adresse (saisie par
+    // l'auteur de la pré-demande) n'a pas été confirmée avec la personne. Contrôles lus en groupe, pour ces
+    // seuls dossiers.
+    const aConfirmer = [...infos].filter(([, x]) => x.courriel && x.canal === 'portail').map(([id]) => id);
+    for (let i = 0; i < aConfirmer.length; i += 100) {
+      const lot = aConfirmer.slice(i, i + 100);
+      const controles = await fs.lireLot(lot.map((id) => `dossiers/${id}/interne/controle`));
+      for (const id of lot) {
+        const info = infos.get(id)!;
+        const confirmation = controles.get(`dossiers/${id}/interne/controle`)?.donnees.adressePortail;
+        if (
+          !adressePortailConfirmee(
+            info.canal,
+            info.courriel,
+            confirmation && typeof confirmation === 'object'
+              ? (confirmation as { courriel?: unknown })
+              : null,
+          )
+        ) {
+          info.courriel = null;
+        }
+      }
     }
 
     for (const { rdv, seuils: s, debut, rearme, dossiers } of dus) {

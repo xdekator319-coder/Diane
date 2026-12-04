@@ -44,7 +44,7 @@ import {
 
 import { definirActeurJournal } from '@/lib/audit';
 import { nomCompletProfil } from '@/lib/auth/nom';
-import { courrielCompteDiscordant, type StatutAuth } from '@/lib/auth/redirections';
+import { sessionBeneficiaireRefusee, statutProfilRefuse, type StatutAuth } from '@/lib/auth/redirections';
 import {
   aUnFacteurTotp,
   consommerConnexionRecente,
@@ -118,7 +118,9 @@ function estRole(v: unknown): v is Role {
 type EtatProfil =
   | { uid: string; statut: 'chargement' }
   | { uid: string; statut: 'ok'; profil: AvecId<Utilisateur> }
-  | { uid: string; statut: 'absent' };
+  | { uid: string; statut: 'absent' }
+  /** Lecture refusée par les règles (`permission-denied`) : voir `statutProfilRefuse` (T-02). */
+  | { uid: string; statut: 'refuse' };
 
 type EtatConfigSession = {
   uid: string;
@@ -213,7 +215,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const dProfil = onSnapshot(
       refs.utilisateur(uid),
       (s) => setEtatProfil(s.exists() ? { uid, statut: 'ok', profil: s.data() } : { uid, statut: 'absent' }),
-      () => setEtatProfil({ uid, statut: 'absent' }),
+      (e) =>
+        setEtatProfil({
+          uid,
+          // Un refus pendant une déconnexion (session déjà fermée) ne vaut pas discordance.
+          statut:
+            e.code === 'permission-denied' && obtenirAuth().currentUser?.uid === uid ? 'refuse' : 'absent',
+        }),
     );
     const dSecurite = onSnapshot(
       refs.config('securite'),
@@ -325,10 +333,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
     if (!profilCourant || profilCourant.statut === 'chargement') return 'chargement';
+    // T-02 : les règles refusent la lecture de son profil à un bénéficiaire dont l'adresse du jeton diffère de
+    // celle du profil. Seul cas connu de refus (la règle exige sinon d'être connecté et de lire son document) ;
+    // un jeton du personnel garde `profil_absent`. Après la déconnexion, la page est rechargée : pas de boucle.
+    if (profilCourant.statut === 'refuse') return statutProfilRefuse(claims?.role ?? null);
     if (profilCourant.statut === 'absent' || !profil) return 'profil_absent';
     if (!profil.actif) return 'compte_inactif';
-    // R-02 : l'adresse du compte a changé hors de Diane → plus aucun accès ; la session est fermée ci-dessous.
-    if (courrielCompteDiscordant(profil.role, session.utilisateur.email, profil.courriel)) {
+    // R-02, T-02 : adresse du compte changée hors de Diane, ou non vérifiée sur un compte lié à un dossier →
+    // plus aucun accès ; la session est fermée ci-dessous.
+    if (
+      sessionBeneficiaireRefusee({
+        role: profil.role,
+        courrielCompte: session.utilisateur.email,
+        courrielProfil: profil.courriel,
+        courrielVerifie: session.utilisateur.emailVerified || session.jeton.claims.email_verified === true,
+        dossierId: profil.dossierId ?? null,
+      })
+    ) {
       return 'adresse_discordante';
     }
     if (claims?.role !== profil.role) return 'synchronisation_droits';

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ALPHABET_NUMERO_DOSSIER } from './constantes';
 import {
+  adressePortailConfirmee,
   analyserDateCivile,
   calculerAge,
   dateCivile,
@@ -58,5 +59,23 @@ describe('divers', () => {
   it('nomComplet', () => {
     expect(nomComplet({ nom: 'Côté', prenom: 'Marie' })).toBe('Marie Côté');
     expect(nomComplet({ nom: 'Côté', prenom: 'Marie', nomUsage: 'Gagnon' })).toBe('Marie Côté (Gagnon)');
+  });
+});
+
+describe('adressePortailConfirmee (T-01)', () => {
+  it('ne concerne pas les dossiers saisis par le personnel', () => {
+    expect(adressePortailConfirmee('accueil', 'a@exemple.test', null)).toBe(true);
+    expect(adressePortailConfirmee('intervenant', null, undefined)).toBe(true);
+  });
+
+  it('exige une confirmation pour un dossier venu du portail', () => {
+    expect(adressePortailConfirmee('portail', 'a@exemple.test', null)).toBe(false);
+    expect(adressePortailConfirmee('portail', 'a@exemple.test', {})).toBe(false);
+    expect(adressePortailConfirmee('portail', null, { courriel: 'a@exemple.test' })).toBe(false);
+  });
+
+  it('la confirmation vaut pour l’adresse actuelle de la fiche, sans casse ni espaces', () => {
+    expect(adressePortailConfirmee('portail', ' A@Exemple.test ', { courriel: 'a@exemple.test' })).toBe(true);
+    expect(adressePortailConfirmee('portail', 'b@exemple.test', { courriel: 'a@exemple.test' })).toBe(false);
   });
 });

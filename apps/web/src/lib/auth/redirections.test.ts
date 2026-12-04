@@ -14,6 +14,8 @@ import {
   modeActivation2fa,
   normaliserChemin,
   planVerrouillage,
+  sessionBeneficiaireRefusee,
+  statutProfilRefuse,
 } from './redirections';
 
 describe('chemins', () => {
@@ -285,5 +287,43 @@ describe('adresse du compte discordante (R-02)', () => {
     expect(MOTIFS_CONNEXION['adresse-modifiee']).toMatch(
       /adresse de ce compte a changé.*Contactez l’organisme/,
     );
+  });
+});
+
+describe('session d’un bénéficiaire refusée pour une raison d’adresse (T-02)', () => {
+  const base = {
+    role: 'beneficiaire' as const,
+    courrielCompte: 'alex@exemple.test',
+    courrielProfil: 'alex@exemple.test',
+    courrielVerifie: true,
+    dossierId: 'd1',
+  };
+
+  it('compte lié à un dossier : refusé si l’adresse n’est pas vérifiée', () => {
+    expect(sessionBeneficiaireRefusee(base)).toBe(false);
+    expect(sessionBeneficiaireRefusee({ ...base, courrielVerifie: false })).toBe(true);
+  });
+
+  it('sans dossier et non vérifié : parcours de vérification conservé', () => {
+    expect(sessionBeneficiaireRefusee({ ...base, dossierId: undefined, courrielVerifie: false })).toBe(false);
+    expect(sessionBeneficiaireRefusee({ ...base, dossierId: null, courrielVerifie: false })).toBe(false);
+  });
+
+  it('adresse discordante : refusé, vérifiée ou non (R-02)', () => {
+    expect(sessionBeneficiaireRefusee({ ...base, courrielCompte: 'tiers@exemple.test' })).toBe(true);
+    expect(
+      sessionBeneficiaireRefusee({ ...base, courrielCompte: 'tiers@exemple.test', dossierId: undefined }),
+    ).toBe(true);
+  });
+
+  it('personnel : jamais concerné', () => {
+    expect(sessionBeneficiaireRefusee({ ...base, role: 'intervenant', courrielVerifie: false })).toBe(false);
+  });
+
+  it('profil illisible (permission-denied) : discordance, sauf jeton du personnel', () => {
+    expect(statutProfilRefuse('beneficiaire')).toBe('adresse_discordante');
+    expect(statutProfilRefuse(null)).toBe('adresse_discordante');
+    expect(statutProfilRefuse('intervenant')).toBe('profil_absent');
+    expect(statutProfilRefuse('superadmin')).toBe('profil_absent');
   });
 });

@@ -97,6 +97,11 @@ export interface Acteur {
    * `null` : aucun courriel dans le jeton.
    */
   courrielJeton?: string | null;
+  /**
+   * Claim `email_verified` du jeton (défaut : vrai). T-02 : exigé par les règles pour un bénéficiaire lié à un
+   * dossier ; le compte auto-inscrit sans dossier peut ne pas l'avoir.
+   */
+  courrielVerifie?: boolean;
 }
 
 const perms = (
@@ -124,6 +129,11 @@ export const ACTEURS = {
   adminNotes1: { uid: 'admin-notes1', role: 'admin', permissions: perms(0, 1, 0, 0, 0) },
   /** Admin sans accès dossier mais pilotage des assignations (assignations == 2). */
   adminAssign2: { uid: 'admin-assign2', role: 'admin', permissions: perms(0, 0, 0, 2, 0) },
+  /**
+   * Admin `dossiers == 1` + `assignations == 2` : création d'un dossier avec équipe initiale (profil de création
+   * le plus coûteux pour le budget de 1000 expressions, voir tests/budget.test.ts).
+   */
+  adminD1Assign2: { uid: 'admin-d1a2', role: 'admin', permissions: perms(1, 0, 0, 2, 0) },
   /** Admin sans aucune permission. */
   adminZero: { uid: 'admin-zero', role: 'admin', permissions: perms(0, 0, 0, 0, 0) },
   intervenant: { uid: 'interv-equipe', role: 'intervenant' },
@@ -136,8 +146,8 @@ export const ACTEURS = {
   autreBeneficiaire: { uid: 'benef-autre', role: 'beneficiaire', mfa: false, dossierId: 'D2' },
   /** Compte du portail lié au pré-dossier P1 (courriel du profil = `coordonnees.courriel` de P1). */
   beneficiairePre: { uid: 'benef-pre', role: 'beneficiaire', mfa: false, dossierId: 'P1' },
-  /** Compte du portail auto-inscrit, sans dossier lié (`dossierId` absent). */
-  beneficiaireSansDossier: { uid: 'benef-sans', role: 'beneficiaire', mfa: false },
+  /** Compte du portail auto-inscrit, sans dossier lié (`dossierId` absent), adresse non encore confirmée. */
+  beneficiaireSansDossier: { uid: 'benef-sans', role: 'beneficiaire', mfa: false, courrielVerifie: false },
   /** Intervenant de l'équipe de D1 connecté SANS second facteur. */
   sans2fa: { uid: 'interv-equipe', role: 'intervenant', mfa: false },
   superadminSans2fa: { uid: 'superadmin', role: 'superadmin', mfa: false },
@@ -168,6 +178,7 @@ export function bd(env: RulesTestEnvironment, acteur: Acteur | CleActeur): Fires
   if (claim !== null) jeton.role = claim;
   const courriel = a.courrielJeton === undefined ? `${a.uid}@exemple.test` : a.courrielJeton;
   if (courriel !== null) jeton.email = courriel;
+  jeton.email_verified = a.courrielVerifie ?? true;
   return env.authenticatedContext(a.uid, jeton).firestore() as unknown as Firestore;
 }
 

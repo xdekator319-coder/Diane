@@ -233,6 +233,66 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
           getDoc(doc(bd(t.env, { ...ACTEURS.superadmin, courrielJeton: 'autre@exemple.test' }), 'audit/a1')),
         );
       });
+
+      // T-02 : adresse concordante mais non vérifiée (remise sans vérification après un changement d'adresse).
+      it('lié à un dossier, adresse concordante non vérifiée : tout est refusé', async () => {
+        const db = bd(t.env, { ...ACTEURS.beneficiaire, courrielVerifie: false });
+        await lectures(db, ko);
+        await ko(getDoc(doc(db, 'dossiers/D1/foyer/f1')));
+        await ko(getDoc(doc(db, 'dossiers/D1/etapes/s1')));
+        await ko(ecrireMessage(db, 'm9'));
+        // Pré-dossier lié (compte auto-inscrit qui a déposé une pré-demande) : même exigence.
+        const pre = bd(t.env, { ...ACTEURS.beneficiairePre, courrielVerifie: false });
+        await ko(getDoc(doc(pre, 'dossiers/P1')));
+        await ko(getDoc(doc(pre, 'creneaux/libre1')));
+        // Claim absent : traité comme non vérifié.
+        const sansClaim = t.env
+          .authenticatedContext('benef', {
+            role: 'beneficiaire',
+            email: 'benef@exemple.test',
+            firebase: { sign_in_provider: 'password', identities: {} },
+          })
+          .firestore();
+        await ko(getDoc(doc(sansClaim, 'dossiers/D1')));
+      });
+
+      it('lié à un dossier, adresse vérifiée : accepté', async () => {
+        const db = bd(t.env, { ...ACTEURS.beneficiaire, courrielVerifie: true });
+        await lectures(db, ok);
+        await ok(getDoc(doc(db, 'dossiers/D1/foyer/f1')));
+        await ok(ecrireMessage(db, 'm9'));
+        await ok(
+          getDoc(doc(bd(t.env, { ...ACTEURS.beneficiairePre, courrielVerifie: true }), 'dossiers/P1')),
+        );
+      });
+
+      it('sans dossier lié, adresse non vérifiée : ce qu’il lisait reste lisible', async () => {
+        await sansRegles(t.env, (s) =>
+          setDoc(doc(s, 'notifications/nSans'), {
+            destinataireId: 'benef-sans',
+            type: 'systeme',
+            titre: 'Bienvenue',
+            lu: false,
+            creeLe: Timestamp.now(),
+          }),
+        );
+        const db = bd(t.env, 'beneficiaireSansDossier');
+        await ok(getDoc(doc(db, 'notifications/nSans')));
+        await ok(updateDoc(doc(db, 'notifications/nSans'), { lu: true }));
+        await ok(getDoc(doc(db, 'utilisateurs/benef-sans')));
+        await ok(getDoc(doc(db, 'config/portail')));
+        // … mais toujours rien d'un dossier.
+        await ko(getDoc(doc(db, 'dossiers/D1')));
+        // Adresse discordante : refusé, vérifiée ou non.
+        await ko(
+          getDoc(
+            doc(
+              bd(t.env, { ...ACTEURS.beneficiaireSansDossier, courrielJeton: 'x@exemple.test' }),
+              'notifications/nSans',
+            ),
+          ),
+        );
+      });
     });
 
     it('la désactivation prend effet immédiatement (document lu à chaque requête)', async () => {
@@ -269,6 +329,67 @@ describe.skipIf(!SOUS_EMULATEUR)('socle', () => {
       await ok(getDoc(doc(bd(t.env, 'beneficiaire'), 'utilisateurs/benef')));
       await ok(getDoc(doc(bd(t.env, 'superadmin'), 'utilisateurs/interv-equipe')));
       await ok(getDocs(collection(bd(t.env, 'superadmin'), 'utilisateurs')));
+    });
+
+    // T-02 : le profil d'un bénéficiaire n'est lisible par son titulaire qu'avec le courriel du profil.
+    it('bénéficiaire : son profil exige le courriel du profil (pas l’adresse vérifiée)', async () => {
+      await ko(
+        getDoc(
+          doc(
+            bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: 'tiers@exemple.test' }),
+            'utilisateurs/benef',
+          ),
+        ),
+      );
+      await ko(
+        getDoc(doc(bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: null }), 'utilisateurs/benef')),
+      );
+      await ok(
+        getDoc(
+          doc(
+            bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: 'BENEF@exemple.test' }),
+            'utilisateurs/benef',
+          ),
+        ),
+      );
+      await ok(
+        getDoc(doc(bd(t.env, { ...ACTEURS.beneficiaire, courrielVerifie: false }), 'utilisateurs/benef')),
+      );
+      await ok(getDoc(doc(bd(t.env, 'beneficiaireSansDossier'), 'utilisateurs/benef-sans')));
+      // Profil sans courriel : refusé.
+      await sansRegles(t.env, (s) => updateDoc(doc(s, 'utilisateurs/benef'), { courriel: '' }));
+      await ko(getDoc(doc(bd(t.env, { ...ACTEURS.beneficiaire, courrielJeton: '' }), 'utilisateurs/benef')));
+      // Le superadmin lit toujours ce profil.
+      await ok(getDoc(doc(bd(t.env, 'superadmin'), 'utilisateurs/benef')));
+    });
+
+    it('personnel : son profil reste lisible sans autre condition ; document absent lisible comme inexistant', async () => {
+      await ok(
+        getDoc(doc(bd(t.env, { ...ACTEURS.intervenant, courrielJeton: null }), 'utilisateurs/interv-equipe')),
+      );
+      await ok(
+        getDoc(
+          doc(
+            bd(t.env, { ...ACTEURS.sans2fa, courrielJeton: 'autre@exemple.test' }),
+            'utilisateurs/interv-equipe',
+          ),
+        ),
+      );
+      const absent = await ok(
+        getDoc(
+          doc(
+            bd(t.env, { uid: 'sans-profil', role: 'beneficiaire', mfa: false }),
+            'utilisateurs/sans-profil',
+          ),
+        ),
+      );
+      if (absent.exists()) throw new Error('profil inattendu');
+      await ok(getDoc(doc(bd(t.env, 'sansDocument'), 'utilisateurs/fantome')));
+      await ko(
+        getDoc(
+          doc(bd(t.env, { uid: 'sans-profil', role: 'beneficiaire', mfa: false }), 'utilisateurs/autre'),
+        ),
+      );
     });
 
     it('lecture refusée pour les autres, admin compris', async () => {

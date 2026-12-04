@@ -35,7 +35,7 @@ import {
   uidSchema,
   urgenceSchema,
 } from './schemas';
-import { SITUATIONS_MATRIMONIALES } from './constantes';
+import { MOYENS_CONFIRMATION_ADRESSE, SITUATIONS_MATRIMONIALES } from './constantes';
 import { motDePasseSchema } from './motDePasse';
 
 // ---------------------------------------------------------------------------
@@ -430,8 +430,36 @@ export const reponseRetraitAccesPortailSchema = z.object({
    * n'est pas établie, l'équipe les relit avant de les rendre visibles au compte neuf.
    */
   piecesMasquees: z.number().int().nonnegative().default(0),
+  /**
+   * Le consentement saisi en ligne avec la pré-demande a été neutralisé (T-03) : le résumé du dossier repasse à
+   * `absent`, sans partage ; la pièce signée en ligne reste comme trace. À recueillir auprès de la personne.
+   */
+  consentementNeutralise: z.boolean().default(false),
 });
 export type ReponseRetraitAccesPortail = z.infer<typeof reponseRetraitAccesPortailSchema>;
+
+/**
+ * POST /api/portail/acces/adresse — confirmation de l'adresse courriel d'un dossier venu du portail (T-01).
+ * L'adresse d'une pré-demande a été saisie par son auteur : « Accès au portail » répond 409 tant qu'un membre
+ * du personnel (`dossier.modifierBase`) n'a pas enregistré, par cet acte distinct et journalisé, qu'il a
+ * confirmé l'adresse actuelle de la fiche avec la personne. `courriel` doit être l'adresse de la fiche (422
+ * sinon) ; dossier `actif` ou `en_attente` (409 sinon). Sans effet utile pour un dossier d'un autre canal
+ * (200, rien n'est exigé pour eux).
+ */
+export const requeteConfirmationAdressePortailSchema = z
+  .object({
+    dossierId: idDocumentSchema,
+    courriel: adresseCourrielSchema,
+    moyen: z.enum(MOYENS_CONFIRMATION_ADRESSE),
+    /** Obligatoire pour `autre` ; journalisée : jamais de renseignement personnel. */
+    precision: z.string().trim().max(300).optional(),
+  })
+  .refine((v) => v.moyen !== 'autre' || !!v.precision, {
+    path: ['precision'],
+    message: 'Précisez le moyen de confirmation.',
+  });
+export type RequeteConfirmationAdressePortail = z.input<typeof requeteConfirmationAdressePortailSchema>;
+export const reponseConfirmationAdressePortailSchema = reponseOkSchema;
 
 /** POST /api/portail/reservations */
 export const requeteReservationSchema = z.object({

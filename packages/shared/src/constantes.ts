@@ -96,6 +96,18 @@ export const LIBELLES_STATUT_DOSSIER: Record<StatutDossier, string> = {
 export const CANAUX_DOSSIER = ['accueil', 'intervenant', 'portail'] as const;
 export type CanalDossier = ValeurDe<typeof CANAUX_DOSSIER>;
 
+/**
+ * Moyens par lesquels un membre du personnel confirme, avec la personne, l'adresse courriel d'un dossier venu
+ * du portail avant d'y ouvrir un compte (T-01) : l'adresse d'une pré-demande a été saisie par son auteur.
+ */
+export const MOYENS_CONFIRMATION_ADRESSE = ['en_personne', 'telephone_connu', 'autre'] as const;
+export type MoyenConfirmationAdresse = ValeurDe<typeof MOYENS_CONFIRMATION_ADRESSE>;
+export const LIBELLES_MOYEN_CONFIRMATION_ADRESSE: Record<MoyenConfirmationAdresse, string> = {
+  en_personne: 'En personne',
+  telephone_connu: 'Par téléphone, à un numéro connu par une autre voie',
+  autre: 'Autre moyen',
+};
+
 export const LIBELLES_CANAL_DOSSIER: Record<CanalDossier, string> = {
   accueil: 'Accueil',
   intervenant: 'Intervenant·e',

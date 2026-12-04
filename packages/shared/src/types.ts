@@ -71,6 +71,7 @@ export type OrientationSaisie = z.infer<typeof s.orientationSaisieSchema>;
 export type Message = z.infer<typeof s.messageSchema>;
 export type MessageSaisie = z.infer<typeof s.messageSaisieSchema>;
 export type ControleDoublons = z.infer<typeof s.controleDoublonsSchema>;
+export type ConfirmationAdressePortail = z.infer<typeof s.confirmationAdressePortailSchema>;
 
 // --- Collections de premier niveau -----------------------------------------
 export type LieuRendezVous = z.infer<typeof s.lieuRendezVousSchema>;

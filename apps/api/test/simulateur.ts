@@ -60,8 +60,8 @@ export interface OptionsJeton {
   emetteur?: string;
   expireDans?: number;
   cleEtrangere?: boolean;
-  /** Claim `email_verified`. */
-  courrielVerifie?: boolean;
+  /** Claim `email_verified` (défaut : vrai ; `null` : claim absent). */
+  courrielVerifie?: boolean | null;
   /** Décalage (s) de `auth_time` par rapport à maintenant (défaut −60). */
   authTimeDecalage?: number;
 }
@@ -74,7 +74,7 @@ export async function jetonId(o: OptionsJeton): Promise<string> {
     ...(o.role === null ? {} : { role: o.role ?? 'beneficiaire' }),
     email: o.courriel ?? `${o.uid}@exemple.test`,
     auth_time: maintenant + (o.authTimeDecalage ?? -60),
-    ...(o.courrielVerifie !== undefined ? { email_verified: o.courrielVerifie } : {}),
+    ...(o.courrielVerifie === null ? {} : { email_verified: o.courrielVerifie ?? true }),
     firebase: {
       sign_in_provider: 'password',
       ...(o.totp ? { sign_in_second_factor: 'totp' } : {}),

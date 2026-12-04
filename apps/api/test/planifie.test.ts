@@ -355,6 +355,7 @@ describe('S-27 / N-16 : purge des comptes auto-inscrits sans dossier', () => {
     auto('a-vieux');
     auto('a-recent', { creeLe: new Date(Date.now() - 5 * 24 * H) });
     auto('a-dossier', { dossierId: 'pre9' });
+    sim.poser('dossiers/pre9', { numero: 'D-PRE-9', statut: 'pre_dossier', beneficiaireUid: 'a-dossier' });
     auto('a-reference');
     sim.poser('dossiers/d9', { numero: 'D-9', statut: 'actif', beneficiaireUid: 'a-reference' });
     sim.utilisateur('ben-equipe', { role: 'beneficiaire', creeLe: VIEUX }); // créé par l'équipe

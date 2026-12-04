@@ -31,8 +31,12 @@
  *    `refuse` avec `fusionneVers` (et sans `beneficiaireUid`) ; journal d'audit sur les deux dossiers ; puis
  *    suppression du compte d'authentification.
  *
+ * T-05 : les rendez-vous du pré-dossier sont lus par pages jusqu'au bout (`requeteComplete`) ; au-delà de
+ * `MAX_PAGES_LECTURE_COMPLETE` pages, 503 et rien n'est écrit.
+ *
  * Sous-requêtes (pire cas) : authentification ≤ 3, lecture 1, décompte 1, inventaire 1, existence 1,
- * R2 2 × 8 + 1, commits 2, requêtes finales 4, profil et compte 2, créneaux 1, suppression du compte 1 → ≈ 35.
+ * R2 2 × 8 + 1, commits 2, requêtes finales 4 (+1 par page de rendez-vous au-delà de la première), profil et
+ * compte 2, créneaux 1, suppression du compte 1 → ≈ 35.
  */
 import {
   cleR2Fichier,
@@ -50,6 +54,7 @@ import type { AppEnv } from '../env';
 import { ecritureAudit } from '../lib/audit';
 import { authentifier } from '../lib/auth';
 import {
+  descriptionAvecMention,
   ecrituresAnnulationReservations,
   estReservationEnLigneActive,
   supprimerCompteAuth,
@@ -64,6 +69,7 @@ import {
   type DocFs,
   type Ecriture,
 } from '../lib/firestore';
+import { requeteComplete } from '../lib/pagination';
 import { firestoreServeur, identiteServeur } from '../lib/services';
 import { lireJson } from '../lib/validation';
 
@@ -71,8 +77,6 @@ export const routesFusion = new Hono<AppEnv>();
 
 /** Pièces déplacées au plus par appel (2 opérations R2 chacune + 1 suppression groupée). */
 export const MAX_PIECES_PAR_APPEL = 8;
-/** Longueur maximale de la description d'une pièce (règles Firestore). */
-const LONGUEUR_MAX_DESCRIPTION = 2000;
 
 const reponse = (
   documentsDeplaces: number,
@@ -87,12 +91,9 @@ const reponse = (
     compteSupprime: o.compteSupprime ?? false,
   });
 
-/** Description d'une pièce déposée en ligne, précédée de la mention de sa provenance non vérifiée. */
-function descriptionAvecMention(numeroPre: string, description: unknown): string {
-  const mention = `Pièce déposée en ligne dans le pré-dossier ${numeroPre}, reprise lors de la fusion : provenance non vérifiée.`;
-  const suite = typeof description === 'string' && description.trim() ? `\n\n${description}` : '';
-  return `${mention}${suite}`.slice(0, LONGUEUR_MAX_DESCRIPTION);
-}
+/** Mention de provenance d'une pièce déposée en ligne, reprise lors de la fusion (R-04). */
+const mentionFusion = (numeroPre: string): string =>
+  `Pièce déposée en ligne dans le pré-dossier ${numeroPre}, reprise lors de la fusion : provenance non vérifiée.`;
 
 routesFusion.post('/', authentifier(), async (c) => {
   const corps = await lireJson(c, requeteFusionPreDossierSchema);
@@ -189,7 +190,7 @@ routesFusion.post('/', authentifier(), async (c) => {
           visiblePortail: false,
           ...(p.donnees.origine === 'equipe'
             ? {}
-            : { description: descriptionAvecMention(pre.numero, p.donnees.description) }),
+            : { description: descriptionAvecMention(mentionFusion(pre.numero), p.donnees.description) }),
           fusionDepuis: pre.id,
           modifieLe: HEURE_SERVEUR,
           modifiePar: a.uid,
@@ -220,7 +221,8 @@ routesFusion.post('/', authentifier(), async (c) => {
       { collection: 'evaluations', filtres: [['autoEvaluation', '==', true]], limite: 5 },
       { parent: cheminPre },
     ),
-    fs.requete({ collection: 'rendezVous', filtres: [['dossierId', '==', pre.id]], limite: 100 }),
+    // T-05 : tous les rendez-vous du pré-dossier, par pages jusqu'au bout (aucune borne silencieuse).
+    requeteComplete(fs, { collection: 'rendezVous', filtres: [['dossierId', '==', pre.id]] }),
     fs.requete({ collection: 'foyer', limite: 30 }, { parent: cheminPre }),
     // Rattrapage : pièces déplacées visibles par une version antérieure de la fusion.
     fs.requete(

@@ -267,8 +267,9 @@ GET    /api/admin/dossiers/:id/export               superadmin ou équipe — ex
 GET    /api/public/config                           public, cache 60 s ; nom et coordonnées de l'organisme, modules actifs du portail (config/* n'est plus lisible sans connexion)
 POST   /api/portail/inscription                     public, si module autoInscription actif ; limitation de débit ; crée le compte bénéficiaire
 POST   /api/portail/pre-demande                     bénéficiaire sans dossier — crée le pré-dossier (statut pre_dossier), détection de doublons, quota
-POST   /api/portail/acces                           personnel rédacteur de la fiche — crée un compte bénéficiaire NEUF à l'adresse de la fiche (un compte créé en ligne à cette adresse est supprimé et remplacé, jamais réutilisé)
-POST   /api/portail/acces/retrait                   personnel rédacteur de la fiche — supprime le compte lié au dossier ; sur un pré-dossier, annule ses réservations en ligne
+POST   /api/portail/acces                           personnel rédacteur de la fiche — crée un compte bénéficiaire NEUF à l'adresse de la fiche (un compte créé en ligne à cette adresse est supprimé et remplacé, jamais réutilisé) ; dossier venu du portail : 409 tant que l'adresse n'est pas confirmée
+POST   /api/portail/acces/adresse                   personnel rédacteur de la fiche — enregistre et journalise la confirmation, avec la personne, de l'adresse d'un dossier venu du portail (interne/controle.adressePortail)
+POST   /api/portail/acces/retrait                   personnel rédacteur de la fiche — supprime le compte lié au dossier ; sur un pré-dossier, annule ses réservations en ligne, remet le consentement saisi en ligne à « absent », masque et marque ses pièces
 POST   /api/portail/fusion                          pilotage — fusionne un pré-dossier dans un dossier existant ; ne lie aucun compte, supprime celui de la pré-demande
 POST   /api/portail/reservations                    bénéficiaire (module priseRdv) — réserve un créneau (transaction) → rendezVous
 DELETE /api/portail/reservations/:rendezVousId      bénéficiaire — annule

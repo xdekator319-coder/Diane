@@ -373,8 +373,11 @@ describe('réservations en ligne', () => {
         }),
         env,
       );
-    expect((await avec(false)).status).toBe(403);
+    // T-02 : adresse non vérifiée avec un dossier lié → refus dès l'authentification, compte neutralisé.
+    expect((await avec(false)).status).toBe(401);
     expect(sim.lire('creneaux/c1')?.statut).toBe('libre');
+    expect(sim.lire('utilisateurs/ben1')?.actif).toBe(false);
+    sim.poser('utilisateurs/ben1', { ...sim.lire('utilisateurs/ben1')!, actif: true });
     expect((await avec(true)).status).toBe(201);
     expect(sim.lire('creneaux/c1')?.statut).toBe('reserve');
   });

@@ -15,7 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
@@ -33,24 +32,23 @@ import {
 
 const CLASSE_BOUTON = 'min-h-11 md:min-h-8';
 
-/** Choix de l'intervenant pour une validation avec compte, et retrait déjà obtenu (nouvel essai). */
-export interface OptionsValidationCompte {
-  ouvrirPortail: boolean;
-  retraitPrecedent: ReponseRetraitAccesPortail | null;
-}
-
 /**
  * Validation : choix obligatoire de la personne référente.
  *
  * Pré-dossier lié à un compte du portail (R-01) : le compte créé en ligne n'est jamais conservé. La validation
- * le supprime (API), enregistre la validation, puis, si la case est cochée et que la fiche a un courriel, ouvre
- * un compte NEUF à l'adresse de la fiche. Chaque étape échouée laisse le dialogue ouvert avec un message et un
- * nouvel essai possible (le retrait est idempotent ; un retrait déjà obtenu est repassé pour le bilan).
+ * le supprime (API), puis enregistre la validation. Chaque étape échouée laisse le dialogue ouvert avec un
+ * message et un nouvel essai possible (le retrait est idempotent ; un retrait déjà obtenu est repassé pour le
+ * bilan).
+ *
+ * T-01 : la validation n'ouvre jamais le portail. Pour une demande venue du portail (avec ou sans compte
+ * encore lié), l'adresse courriel de la fiche a été saisie par l'auteur de la demande : le dialogue le dit et
+ * renvoie à la fiche, où l'adresse est confirmée avec la personne avant « Créer l'accès au portail ».
  * À monter seulement quand il est ouvert : `compteLie` est figé à l'ouverture (le retrait le fait passer à faux).
  */
 export function DialogueValidation({
   numero,
   compteLie: compteLieInitial = false,
+  venuDuPortail = false,
   courrielFiche = null,
   onFermer,
   onValider,
@@ -59,23 +57,31 @@ export function DialogueValidation({
   numero: string;
   /** La demande a été déposée depuis un compte du portail (`beneficiaireUid` renseigné). */
   compteLie?: boolean;
+  /** `dossier.canal === 'portail'` : coordonnées saisies en ligne par l'auteur de la demande. */
+  venuDuPortail?: boolean;
   /** `coordonnees.courriel` actuel de la fiche. */
   courrielFiche?: string | null;
   onFermer: () => void;
   /** Validation directe (sans compte lié). */
   onValider: (referentId: string) => void;
-  /** Validation avec compte lié : rejette une `ErreurValidationPreDossier` si l'étape a ou b échoue. */
-  onValiderAvecCompte: (referentId: string, options: OptionsValidationCompte) => Promise<void>;
+  /**
+   * Validation avec compte lié : rejette une `ErreurValidationPreDossier` si l'étape a ou b échoue.
+   * `retraitPrecedent` : retrait obtenu lors d'un essai précédent (cumul du bilan).
+   */
+  onValiderAvecCompte: (
+    referentId: string,
+    retraitPrecedent: ReponseRetraitAccesPortail | null,
+  ) => Promise<void>;
 }) {
   const id = useId();
   const [compteLie] = useState(compteLieInitial);
   const [referentId, setReferentId] = useState<string | null>(null);
   const [tentative, setTentative] = useState(false);
-  const [ouvrirPortail, setOuvrirPortail] = useState(true);
   const [enCours, setEnCours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [retraitPrecedent, setRetraitPrecedent] = useState<ReponseRetraitAccesPortail | null>(null);
   const courriel = courrielAccesPortail(courrielFiche);
+  const avertirAdresse = venuDuPortail || compteLie;
 
   const fermer = (o: boolean) => {
     if (!o && !enCours) onFermer();
@@ -92,7 +98,7 @@ export function DialogueValidation({
     setErreur(null);
     setEnCours(true);
     try {
-      await onValiderAvecCompte(referentId, { ouvrirPortail: ouvrirPortail && !!courriel, retraitPrecedent });
+      await onValiderAvecCompte(referentId, retraitPrecedent);
     } catch (e) {
       if (e instanceof ErreurValidationPreDossier) {
         setRetraitPrecedent(e.retrait);
@@ -137,50 +143,47 @@ export function DialogueValidation({
               <legend className="px-1 text-sm font-medium">Compte du portail créé avec la demande</legend>
               <p className="text-sm">
                 Cette demande a été déposée depuis un compte créé en ligne : rien ne garantit qu’il appartient
-                à la personne. En validant, ce compte sera <strong>supprimé</strong> et remplacé par un compte
-                neuf à l’adresse courriel de la fiche.
+                à la personne. En validant, ce compte sera <strong>supprimé</strong>.
               </p>
               <ul className="text-muted-foreground flex list-disc flex-col gap-1 pl-5 text-sm">
                 <li>Les réservations faites en ligne avec ce compte seront annulées (créneaux libérés).</li>
                 <li>
-                  Les pièces et messages déposés avec ce compte restent dans le dossier : relisez-les avec la
+                  Les pièces déposées avec ce compte seront masquées au portail et marquées « provenance non
+                  vérifiée » : relisez-les avec la personne.
+                </li>
+                <li>
+                  Les messages écrits avec ce compte restent dans le dossier : relisez-les avec la personne.
+                </li>
+                <li>
+                  Le consentement saisi en ligne sera remis à « absent » : recueillez-le auprès de la
                   personne.
                 </li>
-                <li>Le consentement saisi en ligne est à confirmer avec la personne.</li>
               </ul>
-              <p className="text-sm" id={`${id}-courriel`}>
-                Adresse courriel de la fiche :{' '}
-                {courriel ? <strong className="break-all">{courriel}</strong> : 'aucune adresse valide'}.
-                <span className="text-muted-foreground block text-xs">
-                  Pour utiliser une autre adresse, corrigez d’abord le courriel de la fiche, puis validez.
-                </span>
-              </p>
-              {courriel ? (
-                <div className="flex items-start gap-3">
-                  <Checkbox
-                    id={`${id}-portail`}
-                    checked={ouvrirPortail}
-                    onCheckedChange={(v) => setOuvrirPortail(v === true)}
-                    aria-describedby={`${id}-courriel ${id}-portail-aide`}
-                    className="mt-0.5"
-                    disabled={enCours}
-                  />
-                  <div className="flex flex-col gap-1">
-                    <Label htmlFor={`${id}-portail`} className="font-normal">
-                      Ouvrir l’accès au portail à cette adresse
-                    </Label>
-                    <p id={`${id}-portail-aide`} className="text-muted-foreground text-xs">
-                      La personne recevra un lien pour définir son mot de passe.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-muted-foreground text-xs">
-                  Sans adresse, le portail pourra être ouvert plus tard depuis la fiche (« Créer l’accès au
-                  portail »).
-                </p>
-              )}
             </fieldset>
+          )}
+          {avertirAdresse && (
+            <Alert role="note" id={`${id}-adresse`}>
+              <TriangleAlertIcon aria-hidden />
+              <AlertTitle>Adresse courriel à confirmer avec la personne</AlertTitle>
+              <AlertDescription>
+                <p>
+                  L’adresse courriel de la fiche
+                  {courriel ? (
+                    <>
+                      {' '}
+                      (<strong className="break-all">{courriel}</strong>)
+                    </>
+                  ) : null}{' '}
+                  a été saisie en ligne par l’auteur de la demande, qui n’est pas forcément la personne. La
+                  validation n’ouvre pas le portail.
+                </p>
+                <p>
+                  Après la validation, confirmez cette adresse avec la personne elle-même (en personne, ou par
+                  téléphone à un numéro connu par une autre voie), puis ouvrez le portail depuis la fiche («
+                  Créer l’accès au portail »).
+                </p>
+              </AlertDescription>
+            </Alert>
           )}
           {erreur && (
             <Alert variant="destructive" role="alert">
@@ -206,7 +209,13 @@ export function DialogueValidation({
           >
             Annuler
           </Button>
-          <Button type="button" className={CLASSE_BOUTON} onClick={() => void valider()} disabled={enCours}>
+          <Button
+            type="button"
+            className={CLASSE_BOUTON}
+            onClick={() => void valider()}
+            disabled={enCours}
+            aria-describedby={avertirAdresse ? `${id}-adresse` : undefined}
+          >
             {!compteLie ? 'Valider l’ouverture' : erreur ? 'Réessayer' : 'Supprimer le compte et valider'}
           </Button>
         </DialogFooter>

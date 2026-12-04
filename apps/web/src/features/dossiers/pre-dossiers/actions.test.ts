@@ -49,8 +49,6 @@ vi.mock('@/lib/firestore', () => ({
   traduireErreurFirestore: () => ({ code: 'acces_refuse', message: 'refus' }),
 }));
 
-import { ErreurApi } from '@/lib/api';
-
 import {
   fusionnerPreDossier,
   refuserPreDossier,
@@ -85,18 +83,21 @@ describe('validerPreDossier (sans compte lié)', () => {
   });
 });
 
-describe('validerPreDossierAvecCompte (R-01)', () => {
-  const retrait = { ok: true, retire: true, rendezVousAnnules: 2, piecesMasquees: 3 };
+describe('validerPreDossierAvecCompte (R-01, T-01, T-03)', () => {
+  const retrait = {
+    ok: true,
+    retire: true,
+    rendezVousAnnules: 2,
+    piecesMasquees: 3,
+    consentementNeutralise: true,
+  };
 
-  it('retrait, puis validation, puis compte neuf à l’adresse de la fiche', async () => {
-    appel
-      .mockResolvedValueOnce(retrait)
-      .mockResolvedValueOnce({ uid: 'n1', existant: false, compteRemplace: false, courrielEnvoye: true });
-    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', { ouvrirPortail: true });
-    expect(appel.mock.calls.map((c) => c[1])).toEqual(['/portail/acces/retrait', '/portail/acces']);
-    expect(appel.mock.calls[1]?.[2]).toMatchObject({
-      corps: { dossierId: 'p1', courriel: 'ancien@exemple.test', envoyerInvitation: true },
-    });
+  it('retrait, puis validation ; le portail n’est jamais ouvert (T-01)', async () => {
+    appel.mockResolvedValueOnce(retrait);
+    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1');
+    // Un seul appel à l'API : le retrait. Plus aucune ouverture du portail à l'adresse saisie en ligne.
+    expect(appel.mock.calls.map((c) => c[1])).toEqual(['/portail/acces/retrait']);
+    expect(appel.mock.calls[0]?.[2]).toMatchObject({ corps: { dossierId: 'p1' } });
     // La validation n'est écrite qu'après le retrait, et sa confirmation est attendue.
     expect(valider).toHaveBeenCalledWith(expect.anything(), { messageErreur: false });
     expect(ops.find((o) => o.type === 'maj')?.donnees.statut).toBe('actif');
@@ -105,56 +106,53 @@ describe('validerPreDossierAvecCompte (R-01)', () => {
       compteRetire: true,
       rendezVousAnnules: 2,
       piecesMasquees: 3,
-      acces: { etat: 'cree', courriel: 'ancien@exemple.test', courrielEnvoye: true },
+      consentementNeutralise: true,
+      ficheAvecCourriel: true,
     });
   });
 
   it('échec du retrait : rien n’est écrit', async () => {
     appel.mockRejectedValueOnce(new Error('réseau'));
-    const e = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', {
-      ouvrirPortail: true,
-    }).catch((x: unknown) => x);
+    const e = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1').catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ErreurValidationPreDossier);
     expect((e as ErreurValidationPreDossier).etape).toBe('retrait');
+    expect((e as ErreurValidationPreDossier).retrait).toBeNull();
     expect(valider).not.toHaveBeenCalled();
   });
 
   it('échec de la validation après le retrait : nouvel essai qui cumule le premier retrait', async () => {
     appel.mockResolvedValueOnce(retrait);
     valider.mockRejectedValueOnce(new Error('permission-denied'));
-    const e = (await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', {
-      ouvrirPortail: false,
-    }).catch((x: unknown) => x)) as ErreurValidationPreDossier;
+    const e = (await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1').catch(
+      (x: unknown) => x,
+    )) as ErreurValidationPreDossier;
     expect(e.etape).toBe('validation');
     expect(e.retrait).toEqual(retrait);
     // Second essai : le retrait (idempotent) ne retire plus rien, le bilan garde le premier.
-    appel.mockResolvedValueOnce({ ok: true, retire: false, rendezVousAnnules: 0, piecesMasquees: 0 });
-    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', {
-      ouvrirPortail: false,
-      retraitPrecedent: e.retrait,
+    appel.mockResolvedValueOnce({
+      ok: true,
+      retire: false,
+      rendezVousAnnules: 0,
+      piecesMasquees: 0,
+      consentementNeutralise: false,
     });
+    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', e.retrait);
     expect(r).toMatchObject({
       compteRetire: true,
       rendezVousAnnules: 2,
       piecesMasquees: 3,
-      acces: { etat: 'non_demande' },
+      consentementNeutralise: true,
     });
     expect(appel).toHaveBeenCalledTimes(2);
+    expect(appel.mock.calls.every((c) => c[1] === '/portail/acces/retrait')).toBe(true);
   });
 
-  it('échec de l’ouverture du portail : validation acquise, échec signalé', async () => {
-    appel
-      .mockResolvedValueOnce(retrait)
-      .mockRejectedValueOnce(new ErreurApi('conflit', 'Compte du personnel.'));
-    const r = await validerPreDossierAvecCompte(dossier('b1'), 'int1', 'acc1', { ouvrirPortail: true });
-    expect(r.acces).toEqual({ etat: 'echec', message: 'Compte du personnel.' });
-  });
-
-  it('fiche sans courriel : pas d’ouverture du portail', async () => {
-    appel.mockResolvedValueOnce(retrait);
+  it('fiche sans courriel : signalé pour le bilan, toujours sans ouverture', async () => {
+    appel.mockResolvedValueOnce({ ...retrait, consentementNeutralise: false });
     const d = { ...dossier('b1'), coordonnees: { telephones: [] } } as unknown as AvecId<Dossier>;
-    const r = await validerPreDossierAvecCompte(d, 'int1', 'acc1', { ouvrirPortail: true });
-    expect(r.acces).toEqual({ etat: 'sans_courriel' });
+    const r = await validerPreDossierAvecCompte(d, 'int1', 'acc1');
+    expect(r.ficheAvecCourriel).toBe(false);
+    expect(r.consentementNeutralise).toBe(false);
     expect(appel).toHaveBeenCalledTimes(1);
   });
 });

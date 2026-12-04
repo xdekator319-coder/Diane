@@ -6,7 +6,8 @@
  *   POST /v1/projects/{p}/accounts:update        revendications, désactivation, validSince (révocation),
  *                                                `mfa: {}` (retrait de tous les seconds facteurs), courriel vérifié,
  *                                                mot de passe (`password`)
- *   POST /v1/projects/{p}/accounts:lookup        recherche par courriel ou par uid
+ *   POST /v1/projects/{p}/accounts:lookup        recherche par courriel ou par uid (plusieurs uid par appel :
+ *                                                `lireLot`, au plus `TAILLE_LOT_LOOKUP`)
  *   POST /v1/projects/{p}/accounts:delete        suppression
  *   POST /v1/projects/{p}/accounts:sendOobCode   PASSWORD_RESET ; `returnOobLink: true` → lien renvoyé, aucun envoi
  *
@@ -51,6 +52,9 @@ interface UtilisateurRest {
   customAttributes?: string;
   mfaInfo?: unknown[];
 }
+
+/** Identifiants au plus par appel `accounts:lookup` dans `lireLot`. */
+export const TAILLE_LOT_LOOKUP = 100;
 
 /** Mot de passe aléatoire fort (256 bits), jamais renvoyé ni journalisé. */
 export function motDePasseAleatoire(): string {
@@ -185,6 +189,22 @@ export class Identite {
     const r = await this.appeler<{ users?: UtilisateurRest[] }>(':lookup', { localId: [uid] });
     const u = r.users?.[0];
     return u ? this.versCompte(u) : null;
+  }
+
+  /**
+   * Lecture groupée de comptes par identifiant (`accounts:lookup` accepte plusieurs `localId`) : une
+   * sous-requête par tranche de `TAILLE_LOT_LOOKUP` identifiants. Un compte absent n'a pas d'entrée.
+   */
+  async lireLot(uids: readonly string[]): Promise<Map<string, CompteAuth>> {
+    const res = new Map<string, CompteAuth>();
+    const uniques = [...new Set(uids)];
+    for (let i = 0; i < uniques.length; i += TAILLE_LOT_LOOKUP) {
+      const r = await this.appeler<{ users?: UtilisateurRest[] }>(':lookup', {
+        localId: uniques.slice(i, i + TAILLE_LOT_LOOKUP),
+      });
+      for (const u of r.users ?? []) res.set(u.localId, this.versCompte(u));
+    }
+    return res;
   }
 
   async supprimer(uid: string): Promise<void> {

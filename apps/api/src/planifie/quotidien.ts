@@ -9,7 +9,17 @@
  *    ré-armé quand la pièce est renouvelée (`alertesPour` ≠ `dateExpiration`, Q-03) — requête de groupe de
  *    collections `documents` (compte de service, `allDescendants`) ;
  * 3. consentements expirés : filtre serveur `consentement.statut == 'valide'` (index, Q-13) → `expire` +
- *    notification `consentement`.
+ *    notification `consentement` ;
+ * 3 bis. comptes bénéficiaires suspects (T-02) : profils `role == 'beneficiaire'` actifs, par pages de
+ *    `PAGE_COMPTES_BENEFICIAIRES` (tri `__name__`, index simple) avec curseur de reprise
+ *    (`systeme/taches.curseurs.comptesBeneficiaires`), comptes lus par lot (`Identite.lireLot`) ; adresse du
+ *    compte différente de celle du profil, ou non vérifiée avec un dossier lié → `neutraliserCompteSuspect`
+ *    (profil inactif, compte désactivé, journal, référent prévenu), au plus `MAX_COMPTES_NEUTRALISES` ; profil
+ *    sans compte : rien n'est supprimé, compté dans le bilan (`comptesAbsents`) ;
+ * 3 ter. rattrapage des refus de pré-dossiers (T-06) : dossiers `refuse` modifiés depuis moins de
+ *    `FENETRE_RATTRAPAGE_REFUS_JOURS` jours (index `statut` + `modifieLe`), au plus `MAX_REFUS_RATTRAPES` ;
+ *    leurs rendez-vous actifs et à venir (index `dossierId` + `debut`) annulés, créneaux libérés, intervenants
+ *    prévenus (`ecrituresAnnulationReservations`), journal par dossier.
  *
  * `tacheStatistiques` (CRON_STATISTIQUES) : recalcul des statistiques s'il y a eu des modifications (Q-01).
  *
@@ -21,16 +31,30 @@
  * 6. comptes auto-inscrits abandonnés (S-27 / N-16) : profil `origine: 'auto_inscription'`, bénéficiaire,
  *    sans `dossierId`, créé il y a plus de `DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS` jours et qu'aucun dossier
  *    ne référence (`beneficiaireUid`) → profil puis compte d'authentification supprimés (R-08), avec une entrée
- *    d'audit. Borné (`MAX_COMPTES_PURGES` par exécution), page de `PAGE_COMPTES_AUTO_INSCRITS` profils avec
+ *    d'audit. T-06 : de même pour un compte dont le dossier désigné n'existe plus, ou dont le seul dossier est
+ *    un pré-dossier refusé depuis plus de `DELAI_PURGE_PRE_DOSSIER_REFUSE_JOURS` jours (dossier détaché avec
+ *    précondition, contenus saisis en ligne neutralisés comme au retrait de l'accès, T-03).
+ *    Borné (`MAX_COMPTES_PURGES` par exécution), page de `PAGE_COMPTES_AUTO_INSCRITS` profils avec
  *    curseur de reprise (`systeme/taches.curseurs.comptesAutoInscrits`).
  *
  * Chaque étape est isolée et consignée dans `systeme/taches` (Q-22, `suivi.ts`).
- * Coût estimé (Q-24) : quotidienne ≈ 12 sous-requêtes, entretien ≈ 12, statistiques ≈ 40 ; le CPU est dominé
+ * Coût estimé (Q-24) : quotidienne ≈ 12 sous-requêtes + T-02 (2 + 3 par compte neutralisé, ≤ 17) + T-06
+ * (≤ 4 + commits), entretien ≈ 12 + purge (≤ 3 + 3 par compte purgé, ≤ 33), statistiques ≈ 40 ; le CPU est dominé
  * par le décodage JSON (≈ 1 ms par 100 documents) : < 10 ms par exécution aux plafonds par défaut.
  */
 import type { Env } from '../env';
 import { ecritureAudit } from '../lib/audit';
-import { supprimerCompteAuth } from '../lib/comptes-portail';
+import {
+  ACTEUR_SYSTEME,
+  ecrituresAnnulationReservations,
+  motifCompteSuspect,
+  neutralisationPreDossier,
+  neutraliserCompteSuspect,
+  STATUTS_RDV_ACTIFS,
+  supprimerCompteAuth,
+  validerParLots,
+} from '../lib/comptes-portail';
+import { dossierDepuisDoc } from '../lib/dossiers';
 import { lireConfigs } from '../lib/config';
 import {
   ajouterAuTableau,
@@ -66,6 +90,21 @@ export const PAGE_COMPTES_AUTO_INSCRITS = 100;
 export const MAX_COMPTES_PURGES = 10;
 /** Candidats vérifiés au plus par exécution (une requête `in` sur les dossiers : 30 valeurs au plus). */
 const CANDIDATS_COMPTES_PURGES = 30;
+/**
+ * T-06 : âge (jours, depuis la dernière modification du dossier, c'est-à-dire le refus) au-delà duquel le compte
+ * auto-inscrit dont le seul dossier est un pré-dossier refusé est purgé.
+ */
+export const DELAI_PURGE_PRE_DOSSIER_REFUSE_JOURS = 30;
+/** T-06 : fenêtre (jours) du rattrapage des refus de pré-dossiers (index `statut` + `modifieLe`). */
+export const FENETRE_RATTRAPAGE_REFUS_JOURS = 3;
+/** T-06 : dossiers refusés examinés au plus par exécution (une requête `in` : 30 valeurs au plus). */
+export const MAX_REFUS_RATTRAPES = 30;
+/** T-06 : rendez-vous à venir lus au plus par exécution pour ces dossiers (le reste au passage suivant). */
+const MAX_RDV_REFUS = 300;
+/** T-02 : profils bénéficiaires examinés par exécution (une lecture groupée des comptes par 100). */
+export const PAGE_COMPTES_BENEFICIAIRES = 100;
+/** T-02 : comptes neutralisés au plus par exécution (lecture du dossier, commit, désactivation : 3 chacun). */
+export const MAX_COMPTES_NEUTRALISES = 5;
 
 export interface OptionsQuotidien {
   maintenant?: Date;
@@ -76,6 +115,7 @@ export interface OptionsQuotidien {
   maxConservation?: number;
   maxPurgeLimites?: number;
   maxComptesPurges?: number;
+  maxComptesNeutralises?: number;
 }
 
 export interface BilanQuotidien {
@@ -87,6 +127,12 @@ export interface BilanQuotidien {
   notificationsPurgees: number;
   courrielsPurges: number;
   comptesPurges: number;
+  /** T-02 : comptes bénéficiaires neutralisés (adresse discordante ou non vérifiée avec un dossier lié). */
+  comptesNeutralises: number;
+  /** T-02 : profils bénéficiaires sans compte d'authentification (rien n'est supprimé). */
+  comptesAbsents: number;
+  /** T-06 : rendez-vous à venir de pré-dossiers refusés annulés par le rattrapage. */
+  rendezVousRefusAnnules: number;
   statistiques: boolean;
   erreurs: string[];
 }
@@ -101,6 +147,9 @@ function bilanVide(): BilanQuotidien {
     notificationsPurgees: 0,
     courrielsPurges: 0,
     comptesPurges: 0,
+    comptesNeutralises: 0,
+    comptesAbsents: 0,
+    rendezVousRefusAnnules: 0,
     statistiques: false,
     erreurs: [],
   };
@@ -300,6 +349,111 @@ export async function tacheQuotidienne(env: Env, o: OptionsQuotidien = {}): Prom
     await valider(fs, ecritures);
   });
 
+  // 3 bis. Comptes bénéficiaires suspects (T-02) ------------------------------------------------
+  await etape('comptesBeneficiaires', async () => {
+    const max = o.maxComptesNeutralises ?? MAX_COMPTES_NEUTRALISES;
+    const depuis = curseur(suivi, 'comptesBeneficiaires');
+    const reprise = typeof depuis === 'string' && depuis ? depuis : null;
+    // Égalité + tri sur le nom : index simple, aucun index composite requis.
+    const page = await fs.requete({
+      collection: 'utilisateurs',
+      filtres: [['role', '==', 'beneficiaire']],
+      tri: [{ champ: '__name__' }],
+      ...(reprise ? { apres: [`utilisateurs/${reprise}`] } : {}),
+      champs: ['role', 'actif', 'courriel', 'dossierId'],
+      limite: PAGE_COMPTES_BENEFICIAIRES,
+    });
+    const actifs = page.filter((p) => p.donnees.role === 'beneficiaire' && p.donnees.actif === true);
+    const idt = identiteServeur(env);
+    const comptes = actifs.length > 0 ? await idt.lireLot(actifs.map((p) => p.id)) : new Map();
+    let dernierTraite: string | null = null;
+    let interrompu = false;
+    for (const p of page) {
+      if (actifs.includes(p)) {
+        const compte = comptes.get(p.id);
+        if (!compte) {
+          // Profil sans compte d'authentification : il n'ouvre rien ; rien n'est supprimé ici.
+          bilan.comptesAbsents++;
+        } else {
+          const motif = motifCompteSuspect(
+            { courriel: p.donnees.courriel, dossierId: p.donnees.dossierId },
+            compte,
+          );
+          if (motif) {
+            if (bilan.comptesNeutralises >= max) {
+              interrompu = true;
+              break;
+            }
+            // La projection suffit : la précondition porte sur l'horodatage du document entier.
+            if (await neutraliserCompteSuspect(fs, idt, p, motif, 'tache')) bilan.comptesNeutralises++;
+          }
+        }
+      }
+      dernierTraite = p.id;
+    }
+    // Plafond atteint : reprise sur le profil non traité ; page incomplète : tour terminé.
+    curseurs.comptesBeneficiaires = interrompu
+      ? (dernierTraite ?? reprise)
+      : page.length < PAGE_COMPTES_BENEFICIAIRES
+        ? null
+        : dernierTraite;
+  });
+
+  // 3 ter. Rattrapage des refus de pré-dossiers (T-06) -------------------------------------------
+  // Le refus est une écriture du client (hors ligne possible) qui annule lui-même les rendez-vous à venir ;
+  // si cette annulation a manqué, elle est faite ici : rendez-vous actifs et à venir des dossiers refusés
+  // depuis moins de FENETRE_RATTRAPAGE_REFUS_JOURS jours annulés, créneaux libérés, intervenants prévenus.
+  await etape('refusRattrapage', async () => {
+    const refuses = await fs.requete({
+      collection: 'dossiers',
+      filtres: [
+        ['statut', '==', 'refuse'],
+        ['modifieLe', '>=', HorodatageFs.depuisMs(maintenant - FENETRE_RATTRAPAGE_REFUS_JOURS * JOUR)],
+      ],
+      // Tri décroissant explicite : seul l'index (`statut`, `modifieLe` décroissant) existe ; sans ce tri, la
+      // production refuse la requête (index manquant), ce que ni l'émulateur ni le simulateur ne signalent.
+      tri: [{ champ: 'modifieLe', sens: 'desc' }],
+      champs: ['statut', 'numero'],
+      limite: MAX_REFUS_RATTRAPES,
+    });
+    const ids = refuses.filter((d) => d.donnees.statut === 'refuse').map((d) => d.id);
+    if (ids.length === 0) return;
+    // Index composite (`dossierId`, `debut`) : égalité multiple (`in`) et plage sur `debut`.
+    const aVenir = await fs.requete({
+      collection: 'rendezVous',
+      filtres: [
+        ['dossierId', 'in', ids],
+        ['debut', '>=', HorodatageFs.depuisMs(maintenant)],
+      ],
+      tri: [{ champ: 'debut' }],
+      limite: MAX_RDV_REFUS,
+    });
+    const annules = aVenir.filter((r) => STATUTS_RDV_ACTIFS.includes(String(r.donnees.statut)));
+    if (annules.length === 0) return;
+    const ecritures = await ecrituresAnnulationReservations(fs, annules, {
+      acteurUid: ACTEUR_SYSTEME.uid,
+      titre: 'Rendez-vous annulé : pré-dossier refusé',
+      corps: 'Le pré-dossier a été refusé : le rendez-vous a été annulé et son créneau libéré.',
+    });
+    const parDossier = new Map<string, number>();
+    for (const r of annules) {
+      const id = String(r.donnees.dossierId);
+      parDossier.set(id, (parDossier.get(id) ?? 0) + 1);
+    }
+    for (const [id, n] of parDossier) {
+      ecritures.push(
+        ecritureAudit({
+          acteur: ACTEUR_SYSTEME,
+          action: 'modification',
+          cible: { type: 'dossier', id, dossierId: id },
+          details: `Rattrapage du refus du pré-dossier : ${n} rendez-vous à venir annulé(s), créneau(x) libéré(s)`,
+        }),
+      );
+    }
+    await valider(fs, ecritures);
+    bilan.rendezVousRefusAnnules = annules.length;
+  });
+
   await enregistrerEtapes(fs, 'quotidienne', etapes, maintenantDate, { suivi, curseurs }).catch(
     () => undefined,
   );
@@ -432,7 +586,7 @@ export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promis
     );
   });
 
-  // 6. Comptes auto-inscrits sans dossier (S-27 / N-16) ------------------------------------------------
+  // 6. Comptes auto-inscrits sans dossier (S-27 / N-16 ; T-06) ------------------------------------------------
   await etape('comptesAutoInscrits', async () => {
     const max = o.maxComptesPurges ?? MAX_COMPTES_PURGES;
     const depuis = curseur(suivi, 'comptesAutoInscrits');
@@ -457,12 +611,16 @@ export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promis
       }
       dernierExamine = p.id;
       const creeLe = enMs(p.donnees.creeLe);
-      // Prudence : rôle autre que bénéficiaire, dossier renseigné (même invalide) ou date absente → conservé.
-      if (p.donnees.role !== 'beneficiaire' || p.donnees.dossierId != null) continue;
+      // Prudence : rôle autre que bénéficiaire, dossier renseigné mais invalide ou date absente → conservé.
+      const dossierId = p.donnees.dossierId;
+      if (p.donnees.role !== 'beneficiaire') continue;
+      if (dossierId != null && (typeof dossierId !== 'string' || !dossierId)) continue;
       if (creeLe === null || creeLe > seuil) continue;
       candidats.push(p);
     }
-    const lies = new Set<string>();
+    // Dossiers qui référencent les candidats (`beneficiaireUid`) ; page pleine : tous tenus pour liés (prudence).
+    const lies = new Map<string, string[]>();
+    let incertain = false;
     if (candidats.length > 0) {
       const dossiers = await fs.requete({
         collection: 'dossiers',
@@ -470,13 +628,32 @@ export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promis
         champs: ['beneficiaireUid'],
         limite: 100,
       });
-      for (const d of dossiers) lies.add(String(d.donnees.beneficiaireUid));
+      incertain = dossiers.length >= 100;
+      for (const d of dossiers) {
+        const uid = String(d.donnees.beneficiaireUid);
+        lies.set(uid, [...(lies.get(uid) ?? []), d.id]);
+      }
     }
+    // T-06 : dossier désigné par le profil (une lecture groupée) : disparu, ou pré-dossier refusé depuis plus de
+    // DELAI_PURGE_PRE_DOSSIER_REFUSE_JOURS jours → le compte est purgé comme un compte sans dossier.
+    const avecDossier = candidats.filter((p) => typeof p.donnees.dossierId === 'string');
+    const dossiersProfils =
+      avecDossier.length > 0
+        ? await fs.lireLot(avecDossier.map((p) => `dossiers/${String(p.donnees.dossierId)}`))
+        : new Map<string, DocFs | null>();
+    const seuilRefus = maintenant - DELAI_PURGE_PRE_DOSSIER_REFUSE_JOURS * JOUR;
     const idt = identiteServeur(env);
     let dernierTraite: string | null = null;
     let interrompu = false;
     for (const p of candidats) {
-      if (!lies.has(p.id)) {
+      const dossierId = typeof p.donnees.dossierId === 'string' ? p.donnees.dossierId : null;
+      const doc = dossierId ? (dossiersProfils.get(`dossiers/${dossierId}`) ?? null) : null;
+      const autresLies = (lies.get(p.id) ?? []).filter((id) => !doc || id !== doc.id);
+      const refuseAncien =
+        !!doc && doc.donnees.statut === 'refuse' && (enMs(doc.donnees.modifieLe) ?? Infinity) <= seuilRefus;
+      const purgeable =
+        !incertain && autresLies.length === 0 && (dossierId === null || doc === null || refuseAncien);
+      if (purgeable) {
         if (bilan.comptesPurges >= max) {
           interrompu = true;
           break;
@@ -484,16 +661,44 @@ export async function tacheEntretien(env: Env, o: OptionsQuotidien = {}): Promis
         // Profil d'abord (R-08), avec précondition : un profil modifié entre-temps (pré-demande en cours)
         // n'est pas supprimé, et son compte non plus. Le compte d'authentification ensuite : un échec laisse
         // un compte sans profil, qui n'ouvre plus rien ; jamais un profil (ni un pré-dossier) sans compte.
+        const principales: Ecriture[] = [
+          { type: 'supprimer', chemin: p.chemin, precondition: { majLe: p.majLe } },
+        ];
+        let suite: Ecriture[] = [];
+        let motif = `sans dossier depuis plus de ${DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS} jours`;
+        if (dossierId && !doc) motif = 'dont le dossier n’existe plus';
+        if (doc) {
+          motif = `dont le seul dossier est un pré-dossier refusé depuis plus de ${DELAI_PURGE_PRE_DOSSIER_REFUSE_JOURS} jours`;
+          const dossier = dossierDepuisDoc(doc);
+          if (dossier.beneficiaireUid === p.id) {
+            // Dossier détaché ; contenus saisis en ligne neutralisés (T-03), comme au retrait de l'accès.
+            const n = await neutralisationPreDossier(fs, dossier, p.id, ACTEUR_SYSTEME.uid);
+            principales.push({
+              type: 'modifier',
+              chemin: doc.chemin,
+              champs: {
+                beneficiaireUid: null,
+                ...n.champsDossier,
+                modifieLe: HEURE_SERVEUR,
+                modifiePar: ACTEUR_SYSTEME.uid,
+              },
+              precondition: { majLe: doc.majLe },
+            });
+            suite = n.ecrituresPieces;
+          }
+        }
+        principales.push(
+          ecritureAudit({
+            acteur: ACTEUR_SYSTEME,
+            action: 'suppression',
+            cible: { type: 'utilisateur', id: p.id, ...(doc ? { dossierId: doc.id } : {}) },
+            details: `Compte du portail auto-inscrit ${motif} supprimé (profil puis compte)${
+              doc ? ' ; dossier détaché' : ''
+            }`,
+          }),
+        );
         try {
-          await fs.ecrireLot([
-            { type: 'supprimer', chemin: p.chemin, precondition: { majLe: p.majLe } },
-            ecritureAudit({
-              acteur: { uid: 'systeme', role: 'superadmin', nom: 'automatique', prenom: 'Tâche' },
-              action: 'suppression',
-              cible: { type: 'utilisateur', id: p.id },
-              details: `Compte du portail auto-inscrit sans dossier depuis plus de ${DELAI_PURGE_COMPTES_AUTO_INSCRITS_JOURS} jours supprimé (profil puis compte)`,
-            }),
-          ]);
+          await validerParLots(fs, principales, suite);
         } catch (e) {
           if (!(e instanceof ErreurFirestore && e.estConflit)) throw e;
           dernierTraite = p.id;

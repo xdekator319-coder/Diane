@@ -52,21 +52,33 @@ service cloud.firestore {
         || securite().get('mfaObligatoire', true) == false;
     }
 
-    // R-02 / R-03 : un bénéficiaire n'agit que si le courriel de son jeton est celui de son profil
-    // (utilisateurs/{uid}.courriel, écrit par l'API en minuscules sans espaces), casse ignorée. Un compte dont
-    // l'adresse a été changée côté Firebase (changement ou récupération d'adresse, hors API) perd tout droit
-    // jusqu'à ce que l'API remette les deux en accord. Courriel absent du jeton ou du profil : refus. Aucune
-    // lecture de plus (le profil est déjà lu) ; n'est évalué que pour le rôle bénéficiaire.
-    function courrielConcordant(u) {
+    // R-02 / R-03 : le courriel du jeton est celui du profil `u` (utilisateurs/{uid}.courriel, écrit par l'API en
+    // minuscules sans espaces), casse ignorée. Courriel absent du jeton ou du profil : faux. Sert à profil()
+    // (via courrielConcordant) et à la lecture de son propre profil de bénéficiaire (utilisateurs/{uid}).
+    function courrielDuJeton(u) {
       let c = u.get('courriel', '');
       return c is string && c != ''
         && request.auth.token.get('email', '') is string
         && request.auth.token.get('email', '').lower() == c.lower();
     }
 
+    // R-02 / R-03 / T-02 : un bénéficiaire n'agit que si le courriel de son jeton est celui de son profil
+    // (courrielDuJeton) ET, s'il est lié à un dossier (`dossierId` du profil non nul), que cette adresse est
+    // vérifiée (`email_verified == true` dans le jeton). Un compte dont l'adresse a été changée côté Firebase
+    // (changement ou récupération d'adresse, hors API) perd tout droit jusqu'à ce que l'API remette les deux en
+    // accord ; une adresse remise sans vérification (T-02, étape 6) n'ouvre plus le dossier. Exception : un compte
+    // auto-inscrit sans dossier lié qui n'a pas encore confirmé son adresse garde ses droits (aucun sur un dossier).
+    // Même condition côté API (apps/api/src/lib/auth.ts). Aucune lecture de plus (le profil est déjà lu) ;
+    // n'est évalué que pour le rôle bénéficiaire (aucun coût pour le personnel).
+    function courrielConcordant(u) {
+      return courrielDuJeton(u)
+        && (request.auth.token.get('email_verified', false) == true || u.get('dossierId', null) == null);
+    }
+
     // Profil effectif de l'appelant :
     // - role : rôle du document SI le compte est actif, que le claim concorde et (personnel) que le 2FA est
-    //   satisfait, (bénéficiaire) que le courriel du jeton est celui du profil ; sinon 'refuse' (aucune capacité).
+    //   satisfait, (bénéficiaire) que le courriel du jeton est celui du profil, vérifié si un dossier est lié
+    //   (courrielConcordant) ; sinon 'refuse' (aucune capacité).
     //   Le bénéficiaire n'a pas de 2FA exigé.
     // - perm : permissions granulaires (admin) ; poles ; dossierId (bénéficiaire).
     // Non connecté ou sans document utilisateurs/{uid} : l'évaluation échoue => refus.
@@ -145,9 +157,11 @@ service cloud.firestore {
     // Membre du personnel pouvant figurer dans une équipe de dossier (référent compris) : profil public
     // equipe/{uid} existant, actif, rôle intervenant, admin ou superadmin (S-02). Un get() par uid vérifié.
     // Profil absent : get() rend null, l'évaluation échoue => refus (forme courte : budget d'expressions).
+    // Rôle : `matches` (correspondance de la chaîne entière) au lieu d'une liste littérale (budget) ; un rôle non
+    // textuel fait échouer l'évaluation (refus), comme `in` le refusait. Jamais appelée sous une négation.
     function membreHabilite(uid) {
       let m = get(/databases/$(database)/documents/equipe/$(uid)).data;
-      return m.actif == true && m.role in ['intervenant', 'admin', 'superadmin'];
+      return m.actif == true && m.role.matches('intervenant|admin|superadmin');
     }
 
     // Membre actif du personnel (tout rôle, bénévole compris), d'après equipe/{uid}.
@@ -180,8 +194,9 @@ service cloud.firestore {
       return !(k in m) || liste(m[k], max);
     }
 
+    // Valeur non textuelle : `matches` échoue (refus) ; jamais appelée sous une négation.
     function dateCivileOpt(m, k) {
-      return !(k in m) || (m[k] is string && m[k].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+      return !(k in m) || m[k].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function horodatageOpt(m, k) {
@@ -293,11 +308,15 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // utilisateurs/{uid} — lecture : soi-même (sans autre condition, pour l'amorçage de session), superadmin.
-    // Écriture : API uniquement.
+    // utilisateurs/{uid} — lecture : soi-même, superadmin. Écriture : API uniquement.
+    // Soi-même : un profil du personnel est lisible par son titulaire sans autre condition (amorçage de session,
+    // avant le second facteur). T-02 : un profil de bénéficiaire (nom, prénom, courriel, `dossierId`) ne l'est que
+    // si le courriel du jeton est celui du profil (courrielDuJeton, casse ignorée ; l'adresse vérifiée n'est pas
+    // exigée ici, profil() l'exige pour tout le reste). Document absent : lisible comme « inexistant ».
     // =========================================================================
     match /utilisateurs/{cible} {
-      allow get: if connecte() && request.auth.uid == cible;
+      allow get: if connecte() && request.auth.uid == cible
+        && (resource == null || resource.data.get('role', '') != 'beneficiaire' || courrielDuJeton(resource.data));
       allow read: if superadmin(profil());
       allow write: if false;
     }
@@ -502,35 +521,42 @@ service cloud.firestore {
 
       // S-16 : schéma fermé de `identite` et `coordonnees` (clés, types, tailles, champs imbriqués),
       // aligné sur identiteSchema / coordonneesSchema (packages/shared/src/schemas.ts).
-      // Budget d'expressions : `.matches('(?s).{0,n}')` borne une chaîne en une seule expression (une valeur non
-      // textuelle provoque une erreur d'évaluation, donc un refus) ; les champs absents prennent une valeur neutre.
-      function identiteValide(i, av) {
-        return i is map
-          && i.keys().hasOnly(['nom', 'prenom', 'nomUsage', 'dateNaissance', 'lieuNaissance', 'genre', 'langues',
-                               'interpretariat', 'langueInterpretariat'])
+      // Budget d'expressions (chaque nœud évalué compte : littéral, accès, appel, opérateur ; une liste littérale
+      // coûte un nœud par élément) : `.matches('(?s).{0,n}')` borne une chaîne en une seule expression, et
+      // `.matches('a|b|c')` remplace `in ['a', 'b', 'c']` (correspondance de la chaîne entière). Une valeur non
+      // textuelle provoque une erreur d'évaluation, donc un refus, là où `in` rendait faux : même verdict, car ces
+      // tests ne figurent jamais sous une négation. De même, `x is map` n'est pas répété avant `x.keys()` : sur une
+      // valeur qui n'est pas une carte, `keys()` échoue (refus). Les champs absents prennent une valeur neutre.
+      // `identiteChamps` : tout sauf `langues` (liste revalidée seulement si elle change, voir identiteValide).
+      function identiteChamps(i) {
+        return i.keys().hasOnly(['nom', 'prenom', 'nomUsage', 'dateNaissance', 'lieuNaissance', 'genre', 'langues',
+                                 'interpretariat', 'langueInterpretariat'])
           && i.nom.matches('(?s).{1,200}')
           && i.prenom.matches('(?s).{1,200}')
           && i.get('nomUsage', '').matches('(?s).{0,200}')
           && i.get('lieuNaissance', '').matches('(?s).{0,200}')
           && i.get('langueInterpretariat', '').matches('(?s).{0,200}')
           && i.get('dateNaissance', '2000-01-01').matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
-          && i.get('genre', 'autre') in ['femme', 'homme', 'non_binaire', 'autre', 'non_precise']
-          && i.get('interpretariat', false) is bool
+          && i.get('genre', 'autre').matches('femme|homme|non_binaire|autre|non_precise')
+          && i.get('interpretariat', false) is bool;
+      }
+
+      // Mise à jour : `av` = identité précédente ; la liste des langues inchangée n'est pas revalidée.
+      function identiteValide(i, av) {
+        return identiteChamps(i)
           && (i.get('langues', []) == av.get('langues', []) || langues20x60(i.get('langues', [])));
       }
 
       function adresseValide(ad) {
-        return ad is map
-          && ad.keys().hasOnly(['ligne1', 'ligne2', 'ville', 'province', 'codePostal'])
+        return ad.keys().hasOnly(['ligne1', 'ligne2', 'ville', 'province', 'codePostal'])
           && ad.get('ligne1', '').matches('(?s).{0,200}') && ad.get('ligne2', '').matches('(?s).{0,200}')
           && ad.get('ville', '').matches('(?s).{0,200}') && ad.get('province', '').matches('(?s).{0,50}')
           && ad.get('codePostal', '').matches('(?s).{0,10}');
       }
 
       function coordonneesValides(c) {
-        return c is map
-          && c.keys().hasOnly(['telephones', 'courriel', 'adresse', 'sansDomicileFixe', 'adresseDomiciliation',
-                               'preferenceContact'])
+        return c.keys().hasOnly(['telephones', 'courriel', 'adresse', 'sansDomicileFixe', 'adresseDomiciliation',
+                                 'preferenceContact'])
           // Téléphones : liste d'au plus 10 éléments ; le contenu de chaque numéro n'est pas validé ici. Remesuré
           // (contre-audit S-16) : une validation par carte (clés, motif du numéro, type, `principal`) épuise le
           // budget de 1000 expressions de la création dès 2 numéros avec une équipe initiale de 3 membres, et dès
@@ -541,14 +567,13 @@ service cloud.firestore {
           && (!('adresse' in c) || adresseValide(c.adresse))
           && c.get('sansDomicileFixe', false) is bool
           && c.get('adresseDomiciliation', '').matches('(?s).{0,1000}.{0,1000}')
-          && c.get('preferenceContact', 'sms') in ['telephone', 'sms', 'courriel'];
+          && c.get('preferenceContact', 'sms').matches('telephone|sms|courriel');
       }
 
       // Urgences par domaine d'évaluation : clés et niveaux fermés.
       function urgencesValides(u) {
-        return u is map
-          && u.keys().hasOnly(['logement', 'alimentation', 'finances_droits', 'emploi_formation',
-                               'sante_psychosocial'])
+        return u.keys().hasOnly(['logement', 'alimentation', 'finances_droits', 'emploi_formation',
+                                 'sante_psychosocial'])
           && u.values().hasOnly(['faible', 'modere', 'eleve', 'critique']);
       }
 
@@ -606,9 +631,10 @@ service cloud.firestore {
           || a.get('beneficiaireUid', null) == null;
       }
 
-      // Structures imbriquées (S-16) : validées à la création et, en mise à jour, seulement si modifiées
-      // (`ch` = champs écrits) — l'état stocké a déjà été validé (budget de 1000 expressions par requête).
-      // `a` : état précédent ({} à la création) ; les listes inchangées (langues, téléphones) ne sont pas revalidées.
+      // Structures imbriquées (S-16), en mise à jour : validées seulement si modifiées (`ch` = champs écrits) —
+      // l'état stocké a déjà été validé (budget de 1000 expressions par requête). La création les valide toutes,
+      // directement (creationValide).
+      // `a` : état précédent ; les listes inchangées (langues, téléphones) ne sont pas revalidées.
       function structuresValides(n, a, ch) {
         return (!ch.hasAny(['identite']) || identiteValide(n.identite, a.get('identite', {})))
           && (!ch.hasAny(['coordonnees']) || coordonneesValides(n.coordonnees))
@@ -616,22 +642,28 @@ service cloud.firestore {
           && (!ch.hasAny(['consentement']) || !('consentement' in n) || consentementResumeValide(n.consentement));
       }
 
-      // Invariants vérifiés à la création et à chaque mise à jour.
-      function dossierCoherent(n) {
-        return n.statut in statuts()
-          && n.identite is map
-          && n.coordonnees is map
-          && liste(n.recherche, 100)
+      // Invariants vérifiés à la création et à chaque mise à jour (champs simples). Énumérations par `matches`
+      // (voir identiteChamps) : jamais sous une négation.
+      function champsCoherents(n) {
+        return liste(n.recherche, 100)
           && texte(n.cleDoublon, 500)
           && liste(n.equipeIds, 50)
           && liste(n.domaines, 5) && n.domaines.hasOnly(domaines())
           && (n.referentId == null || (n.referentId is string && n.referentId in n.equipeIds))
-          && (n.get('urgenceGlobale', null) == null
-              || n.urgenceGlobale in ['faible', 'modere', 'eleve', 'critique'])
-          && (!('urgences' in n) || n.urgences is map)
-          && enumOpt(n, 'situationMatrimoniale',
-                     ['celibataire', 'marie', 'conjoint_fait', 'separe', 'divorce', 'veuf', 'non_precise'])
+          && (n.get('urgenceGlobale', null) == null || n.urgenceGlobale.matches('faible|modere|eleve|critique'))
+          && (!('situationMatrimoniale' in n)
+              || n.situationMatrimoniale.matches('celibataire|marie|conjoint_fait|separe|divorce|veuf|non_precise'))
           && dateCivileOpt(n, 'conservationJusquau');
+      }
+
+      // Mise à jour : invariants complets. (À la création, statut, identite, coordonnees et urgences sont validés
+      // plus strictement par creationValide, qui n'appelle que champsCoherents.)
+      function dossierCoherent(n) {
+        return n.statut in statuts()
+          && n.identite is map
+          && n.coordonnees is map
+          && (!('urgences' in n) || n.urgences is map)
+          && champsCoherents(n);
       }
 
       // Au plus 3 membres (MAX_EQUIPE_INITIALE, packages/shared), chacun membre habilité (S-02 ; un get() chacun).
@@ -646,8 +678,11 @@ service cloud.firestore {
       }
 
       // Équipe initiale autorisée selon le créateur ; tout membre (référent compris) est du personnel habilité.
+      // (Admin : `dossiers ≥ 2` ou `assignations ≥ 2`, soit adminNiv(p, 'dossiers', 2) || adminNiv(p, 'assignations', 2)
+      // écrit en un seul test de rôle : budget.)
       function equipeInitialeAutorisee(p, n) {
-        return ((superadmin(p) || adminNiv(p, 'dossiers', 2) || adminNiv(p, 'assignations', 2))
+        return ((superadmin(p)
+                 || (admin(p) && (p.perm.get('dossiers', 0) >= 2 || p.perm.get('assignations', 0) >= 2)))
                 && equipeHabilitee(n.equipeIds))
           || (accueil(p) && n.equipeIds.hasOnly([n.referentId]) && equipeHabilitee(n.equipeIds))
           // L'intervenant (rôle déjà vérifié par profil()) ne peut placer que lui-même.
@@ -676,27 +711,39 @@ service cloud.firestore {
               || (refChange && retraits.hasOnly([a.referentId])));
       }
 
+      // Création — budget : c'est l'écriture la plus coûteuse (fiche complète, équipe de 3 : trois get()).
+      // Formes équivalentes retenues pour l'alléger (mesures : firebase/README.md, tests/budget.test.ts) :
+      // - rôle : p.role est toujours une chaîne (profil()) ; un seul `matches` pour superadmin, intervenant, accueil ;
+      // - clés : `resource` est nul à la création, donc cles(n, …) se réduit à hasOnly (le marqueur `demo` n'est pas
+      //   dans la liste : refusé) ;
+      // - champs requis (numero, statut, canal, identite, coordonnees, recherche, cleDoublon, referentId, equipeIds,
+      //   beneficiaireUid, domaines, creeLe, creePar, modifieLe, modifiePar) : pas de hasAll, chacun est lu
+      //   directement ci-dessous hors de toute négation et de toute alternative qui pourrait réussir sans lui
+      //   (lecture d'un champ absent = erreur = refus) ; tests/budget.test.ts retire chaque champ un à un ;
+      // - structures : identite, coordonnees, urgences validées sans les tests `ch.hasAny` de structuresValides
+      //   (tout est écrit à la création), langues validées sans comparaison à un état précédent vide ;
+      // - invariants : champsCoherents seul (statut déjà restreint à actif / en_attente ; identite, coordonnees,
+      //   urgences : cartes, puisque `keys()` réussit).
       function creationValide(p, n) {
-        return (superadmin(p) || adminNiv(p, 'dossiers', 1) || intervenant(p) || accueil(p))
-          && cles(n, clesDossier())
-          && n.keys().hasAll(['numero', 'statut', 'canal', 'identite', 'coordonnees', 'recherche', 'cleDoublon',
-                              'referentId', 'equipeIds', 'beneficiaireUid', 'domaines',
-                              'creeLe', 'creePar', 'modifieLe', 'modifiePar'])
+        return (p.role.matches('superadmin|intervenant|accueil') || adminNiv(p, 'dossiers', 1))
+          && n.keys().hasOnly(clesDossier())
           && auditCreation(n)
-          && n.numero is string && n.numero.matches('^D-[0-9]{6}-[A-Z0-9]{4}$')
+          && n.numero.matches('^D-[0-9]{6}-[A-Z0-9]{4}$')
           // Le pré-dossier (`pre_dossier`, canal `portail`) est créé exclusivement par l'API.
           && n.statut in ['actif', 'en_attente']
           && n.canal in ['accueil', 'intervenant']
           && n.beneficiaireUid == null
           // S-16 : un consentement ne peut pas naître « valide » avec le dossier ; il passe par la
           // sous-collection consentements (formulaire signé, verbal consigné…).
-          && n.get('consentement', {'statut': 'absent', 'partageEquipe': false, 'partagePartenaires': false})
-               == {'statut': 'absent', 'partageEquipe': false, 'partagePartenaires': false}
+          && (!('consentement' in n)
+              || n.consentement == {'statut': 'absent', 'partageEquipe': false, 'partagePartenaires': false})
           && !('cloture' in n) && !('archiveLe' in n)
           && (!('ouvertLe' in n) || n.ouvertLe == request.time)
           && horodatageOpt(n, 'dernierContactLe')
-          && dossierCoherent(n)
-          && structuresValides(n, {}, ['identite', 'coordonnees', 'urgences'])
+          && champsCoherents(n)
+          && identiteChamps(n.identite) && langues20x60(n.identite.get('langues', []))
+          && coordonneesValides(n.coordonnees)
+          && (!('urgences' in n) || urgencesValides(n.urgences))
           && equipeInitialeAutorisee(p, n);
       }
 

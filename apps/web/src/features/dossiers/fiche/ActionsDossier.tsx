@@ -83,15 +83,23 @@ export function ActionsDossier({ dossier, droits }: { dossier: DossierAvecId; dr
   const retirerPortail = async () => {
     const ok = await confirmer({
       titre: 'Retirer l’accès au portail ?',
-      description:
-        'Le compte du portail lié à ce dossier sera supprimé : la personne ne pourra plus se connecter. Le dossier, ses pièces et ses messages sont conservés. Pour rouvrir le portail, utilisez ensuite « Créer l’accès au portail » : un compte neuf sera créé à l’adresse courriel de la fiche.',
+      description: `Le compte du portail lié à ce dossier sera supprimé : la personne ne pourra plus se connecter. Le dossier, ses pièces et ses messages sont conservés. Pour rouvrir le portail, utilisez ensuite « Créer l’accès au portail » : un compte neuf sera créé à l’adresse courriel de la fiche.${
+        dossier.canal === 'portail'
+          ? ' Ce dossier vient d’une pré-demande en ligne : cette adresse devra d’abord être confirmée avec la personne elle-même.'
+          : ''
+      }`,
       libelleConfirmer: 'Supprimer le compte',
       destructif: true,
     });
     if (!ok) return;
     setOccupe(true);
     try {
-      toast.success(bilanRetraitAccesPortail(await retirerAccesPortail(dossier.id)));
+      const r = await retirerAccesPortail(dossier.id);
+      // T-03 : le compte rendu mentionne les pièces masquées et le consentement neutralisé ; il reste affiché
+      // plus longtemps quand une suite est à donner.
+      toast.success(bilanRetraitAccesPortail(r), {
+        duration: r.consentementNeutralise || r.piecesMasquees > 0 ? 15_000 : undefined,
+      });
     } catch (e) {
       toast.error('L’accès au portail n’a pas été retiré', { description: messageErreurRetraitAcces(e) });
     } finally {

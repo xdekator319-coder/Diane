@@ -34,6 +34,7 @@ import {
   SENSIBILITES_DOCUMENT,
   SITUATIONS_MATRIMONIALES,
   SOURCES_AUDIT,
+  MOYENS_CONFIRMATION_ADRESSE,
   STATUTS_CONSENTEMENT,
   STATUTS_COURRIEL,
   STATUTS_CRENEAU,
@@ -619,9 +620,21 @@ export const doublonPotentielSchema = z.object({
   score: z.number().min(0).max(100),
   motifs: z.array(z.string()),
 });
+/**
+ * Confirmation, par un membre du personnel, de l'adresse courriel d'un dossier venu du portail (T-01).
+ * Écrite par l'API seulement (`POST /api/portail/acces/adresse`) ; vaut pour l'adresse `courriel` (normalisée) :
+ * une adresse de fiche différente est de nouveau « à confirmer ».
+ */
+export const confirmationAdressePortailSchema = z.object({
+  courriel: adresseCourrielSchema,
+  confirmeLe: horodatageSchema,
+  confirmePar: uidSchema,
+  moyen: z.enum(MOYENS_CONFIRMATION_ADRESSE),
+});
 export const controleDoublonsSchema = z.object({
   doublonsPotentiels: z.array(doublonPotentielSchema),
   verifieLe: horodatageSchema,
+  adressePortail: confirmationAdressePortailSchema.optional(),
 });
 
 // ---------------------------------------------------------------------------

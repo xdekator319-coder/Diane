@@ -11,7 +11,10 @@
  * Nouvelle pièce sur un pré-dossier (R-06) : la fiche n'existe pas encore ; la personne titulaire envoie le titre
  * et la catégorie dans les en-têtes `X-Piece-Nom` (encodé) et `X-Piece-Categorie` ; l'API crée la fiche
  * (`origine: 'portail'`, `statut: 'depose'`, `visiblePortail: true`) dans le commit du fichier, au plus
- * `PLAFOND_PIECES_PRE_DOSSIER` pièces déposées en ligne sur le pré-dossier.
+ * `PLAFOND_PIECES_PRE_DOSSIER` pièces déposées en ligne sur le pré-dossier. T-04 : ce plafond tient face à des
+ * envois simultanés grâce au compteur `dossiers/{id}/interne/piecesPortail` (écrit par l'API seulement), lu avec
+ * le contexte puis modifié avec précondition (ou créé en création stricte, initialisé depuis le décompte
+ * actuel) dans le commit de la fiche, avant l'écriture R2 : un conflit répond 409 sans écrire d'objet.
  *
  * Téléversement (N-11) : refusé sur un dossier clos, refusé ou archivé ; plafonds quotidiens par dossier
  * (nombre de fichiers et volume, plus stricts pour la personne elle-même sur un pré-dossier). Le compteur
@@ -58,6 +61,7 @@ import {
   incrementer,
   SUPPRIMER,
   type DocFs,
+  type Ecriture,
   type Firestore,
 } from '../lib/firestore';
 import { firestoreServeur } from '../lib/services';
@@ -100,6 +104,14 @@ interface ContexteFichier {
 }
 
 const JOUR_MS = 86_400_000;
+
+/**
+ * T-04 : compteur des pièces déposées en ligne sur un pré-dossier (`deposees`), écrit par l'API seulement ;
+ * dans `interne/` (règles : lecture par les rédacteurs de la fiche, aucune écriture cliente), hors de
+ * `limites/` dont la purge supprimerait le compte d'un pré-dossier encore en attente.
+ */
+export const cheminCompteurPiecesPortail = (dossierId: string): string =>
+  `dossiers/${dossierId}/interne/piecesPortail`;
 
 /** Compteur quotidien (jour UTC) des dépôts d'un dossier (N-11). */
 export const cheminCompteurDepots = (dossierId: string, jour: number): string =>
@@ -192,7 +204,7 @@ async function preparerNouvellePiece(
   l: LectureFichier,
   dossierId: string,
   documentId: string,
-): Promise<{ x: ContexteFichier; donnees: Record<string, unknown> }> {
+): Promise<{ x: ContexteFichier; donnees: Record<string, unknown>; reservation: Ecriture }> {
   const acteur = c.var.acteur;
   if (!l.docDossier || acteur.role !== 'beneficiaire') throw introuvable();
   const dossier = dossierDepuisDoc(l.docDossier);
@@ -213,20 +225,39 @@ async function preparerNouvellePiece(
       `Nouvelle pièce : en-têtes ${ENTETE_PIECE_NOM} (titre encodé) et ${ENTETE_PIECE_CATEGORIE} (catégorie) requis et valides.`,
     );
   }
-  const deja = await l.fs.compter(
-    {
-      collection: 'documents',
-      filtres: [['origine', '==', 'portail']],
-      limite: PLAFOND_PIECES_PRE_DOSSIER,
-    },
-    { parent: `dossiers/${dossierId}` },
-  );
+  // T-04 : compteur de l'API (`interne/piecesPortail`, illisible par la personne), lu avec le contexte ; absent,
+  // il est initialisé depuis le décompte actuel. Il est modifié avec précondition (ou créé en création
+  // stricte) dans le commit de la fiche, avant l'écriture R2 : deux dépôts simultanés ne passent pas tous deux.
+  const cheminCompteur = cheminCompteurPiecesPortail(dossierId);
+  const compteur = l.autres.get(cheminCompteur) ?? null;
+  const deja = compteur
+    ? Math.max(0, Number(compteur.donnees.deposees ?? 0) || 0)
+    : await l.fs.compter(
+        {
+          collection: 'documents',
+          filtres: [['origine', '==', 'portail']],
+          limite: PLAFOND_PIECES_PRE_DOSSIER,
+        },
+        { parent: `dossiers/${dossierId}` },
+      );
   if (deja >= PLAFOND_PIECES_PRE_DOSSIER) {
     throw new ErreurHttp(
       'quota_depasse',
       `Vous avez déjà déposé ${PLAFOND_PIECES_PRE_DOSSIER} pièces avec votre demande : l’équipe vous recontactera.`,
     );
   }
+  const reservation: Ecriture = compteur
+    ? {
+        type: 'modifier',
+        chemin: cheminCompteur,
+        champs: { deposees: deja + 1, modifieLe: HEURE_SERVEUR },
+        precondition: { majLe: compteur.majLe },
+      }
+    : {
+        type: 'creer',
+        chemin: cheminCompteur,
+        donnees: { deposees: deja + 1, modifieLe: HEURE_SERVEUR },
+      };
   const donnees: Record<string, unknown> = {
     nom: lu.data.nom,
     categorie: lu.data.categorie,
@@ -245,7 +276,7 @@ async function preparerNouvellePiece(
     majLe: '',
     creeLe: '',
   };
-  return { x: contexteFichier(c, l, meta, l.docDossier), donnees };
+  return { x: contexteFichier(c, l, meta, l.docDossier), donnees, reservation };
 }
 
 /** Droit d'écrire le fichier d'un document. */
@@ -292,7 +323,11 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
 
   const jour = Math.floor(Date.now() / JOUR_MS);
   const cheminCompteur = cheminCompteurDepots(dossierId, jour);
-  const l = await lireFichier(c, dossierId, documentId, [cheminCompteur]);
+  // T-04 : le compteur des pièces d'un pré-dossier est lu dans la même sous-requête (personne seulement).
+  const l = await lireFichier(c, dossierId, documentId, [
+    cheminCompteur,
+    ...(acteur.role === 'beneficiaire' ? [cheminCompteurPiecesPortail(dossierId)] : []),
+  ]);
   // Fiche absente : seule la personne, sur son pré-dossier, fait créer la fiche par l'API (R-06).
   const nouvelle = l.meta ? null : await preparerNouvellePiece(c, l, dossierId, documentId);
   if (!nouvelle && !l.docDossier) throw introuvable();
@@ -372,6 +407,7 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
             },
             precondition: { majLe: x.meta.majLe },
           },
+      ...(nouvelle ? [nouvelle.reservation] : []),
       {
         type: 'modifier',
         chemin: cheminCompteur,
@@ -391,7 +427,12 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
     ]));
   } catch (e) {
     if (e instanceof ErreurFirestore && e.estConflit) {
-      throw new ErreurHttp('conflit', 'Le document a été modifié entre-temps. Réessayez.');
+      throw new ErreurHttp(
+        'conflit',
+        nouvelle
+          ? 'Un autre dépôt est en cours pour ce dossier. Réessayez dans un instant.'
+          : 'Le document a été modifié entre-temps. Réessayez.',
+      );
     }
     throw e;
   }
@@ -406,21 +447,31 @@ routesFichiers.put('/:dossierId/:documentId', async (c) => {
     const avant = x.meta.donnees;
     await x.fs
       .ecrireLot([
-        nouvelle
-          ? { type: 'supprimer', chemin: x.meta.chemin, precondition: { majLe: heureCommit } }
-          : {
-              type: 'modifier',
-              chemin: x.meta.chemin,
-              champs: {
-                fichier: avant.fichier ?? SUPPRIMER,
-                statut: avant.statut ?? SUPPRIMER,
-                motifRefus: avant.motifRefus ?? SUPPRIMER,
-                deposePar: avant.deposePar ?? SUPPRIMER,
-                modifieLe: HEURE_SERVEUR,
-                modifiePar: acteur.uid,
+        ...(nouvelle
+          ? ([
+              { type: 'supprimer', chemin: x.meta.chemin, precondition: { majLe: heureCommit } },
+              // T-04 : l'emplacement réservé est rendu.
+              {
+                type: 'modifier',
+                chemin: cheminCompteurPiecesPortail(dossierId),
+                champs: { deposees: incrementer(-1), modifieLe: HEURE_SERVEUR },
               },
-              precondition: { majLe: heureCommit },
-            },
+            ] satisfies Ecriture[])
+          : [
+              {
+                type: 'modifier',
+                chemin: x.meta.chemin,
+                champs: {
+                  fichier: avant.fichier ?? SUPPRIMER,
+                  statut: avant.statut ?? SUPPRIMER,
+                  motifRefus: avant.motifRefus ?? SUPPRIMER,
+                  deposePar: avant.deposePar ?? SUPPRIMER,
+                  modifieLe: HEURE_SERVEUR,
+                  modifiePar: acteur.uid,
+                },
+                precondition: { majLe: heureCommit },
+              } satisfies Ecriture,
+            ]),
       ])
       .catch(() => undefined);
     throw e;

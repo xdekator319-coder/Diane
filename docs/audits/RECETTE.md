@@ -167,3 +167,33 @@ connexion affiche alors le nouveau message prévu quand l'adresse d'un compte a 
 
 Non vérifié en production : les parcours connectés (validation, fusion, accès au portail, dépôt), faute de données et
 pour ne rien y écrire.
+
+## Recette des correctifs de la troisième relecture (4 décembre 2026)
+
+Correctifs des scénarios T-01 à T-06 de [`RELECTURE-3E-PASSE.md`](RELECTURE-3E-PASSE.md), rejoués sur émulateurs
+(authentification et Firestore), API locale et application construite en mode émulateur. Les parcours ont été joués
+dans le navigateur, sauf mention contraire.
+
+| Parcours | Résultat |
+| :-- | :-- |
+| Accès au portail d'un dossier venu du portail (T-01) | Conforme. Le dialogue montre d'abord la confirmation de l'adresse (moyen à choisir, case non cochée) et n'offre pas la création ; un appel direct à l'API répond 409. Après confirmation « en personne » : création possible par un second geste, compte neuf créé, lien présent dans l'émulateur. Le journal porte la confirmation sans l'adresse ; le référent est prévenu. Refus vérifiés : autre adresse que celle de la fiche (422), moyen « autre » sans précision (400), bénévole (404), bénéficiaire (403). |
+| Courriel de la fiche modifié après confirmation (T-01) | Conforme. L'écran indique que l'adresse a changé depuis la dernière confirmation ; l'API répond de nouveau 409. |
+| Dossier d'un autre canal | Conforme. Création de l'accès directe, sans étape de confirmation. |
+| Pré-demande complète, puis validation (T-01, T-03) | Conforme. Inscription et confirmation de l'adresse à l'écran ; pré-demande, pièce et réservation déposées par l'API avec le jeton du compte (le formulaire en sept étapes n'a pas été rempli à l'écran). À la validation : plus de case d'ouverture du portail, avertissement sur l'adresse. Ensuite : compte et profil supprimés, consentement « absent » sans partage, pièce signée conservée, pièce déposée masquée avec la mention de provenance, rendez-vous annulé et créneau libéré, bilan en avertissement. « Créer l'accès » depuis la fiche validée exige la confirmation. |
+| Plafonds d'un pré-dossier (T-04, T-05) | Conforme. Quinze dépôts simultanés : un accepté, quatorze refusés en 409 ; après plusieurs rafales, exactement dix pièces, puis 429. Sixième réservation du compte, annulées comprises, refusée en 429. Deux créneaux de même catégorie : le second refusé en 409. |
+| Adresse non vérifiée ou changée hors de Diane (T-02) | Conforme, avec une réserve. Compte lié rendu non vérifié : 401, puis profil inactif, compte désactivé, journal sans adresse, référent prévenu ; l'appel suivant répond 403. Adresse changée dans l'émulateur : lecture du profil et du dossier refusées par les règles ; l'application ferme la session avec le message prévu. Un compte auto-inscrit non vérifié et sans dossier garde son parcours. Réserve : quand la personne passe par l'application, celle-ci ferme la session sans appeler l'API ; le compte n'est alors désactivé qu'au contrôle quotidien (vérifié) ou au premier appel direct à l'API. Les accès sont refusés entre-temps. |
+| Rattrapage d'un refus (T-06) | Conforme. Tâche quotidienne déclenchée en local après avoir simulé l'échec de l'annulation par l'application : rendez-vous annulé, créneau libéré, journal, intervenant prévenu. |
+| Non-régression | Conforme. Connexion d'un bénéficiaire, création d'un dossier complet, modification de l'identité et des coordonnées, refus d'un pré-dossier ; aucune erreur de droits inattendue dans la console. |
+| Rappels par courriel suspendus (T-03) | Non rejoué : aucun fournisseur de courriel en local, donc aucun rappel n'est préparé, adresse confirmée ou non. Couvert par un test de l'API seulement. |
+
+Observations sans correctif : sur un pré-dossier, des dépôts simultanés échouent presque tous en 409 (c'est le prix du
+verrou ; le portail envoie un fichier à la fois) ; après le dépôt d'une pré-demande faite hors de l'écran, la page
+« Ma demande » a affiché « Accès refusé » au lieu de l'état de la demande (l'accueil du portail était correct ;
+comportement antérieur à ces correctifs, non analysé).
+
+Corrigé avant le déploiement, hors recette : la requête du rattrapage des refus exigeait en production un index
+absent (l'émulateur ne le signale pas) ; elle a été réécrite pour l'index existant, puis essayée en lecture seule sur
+la base de production, comme les autres formes de requête ajoutées.
+
+Non vérifié : le comportement du service d'authentification réel sur les codes d'action (T-02), l'envoi réel des
+courriels, la simultanéité sur le Worker de production, le budget des règles en production.

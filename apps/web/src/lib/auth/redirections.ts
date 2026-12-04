@@ -16,8 +16,10 @@ export type StatutAuth =
   | 'compte_inactif'
   | 'profil_absent'
   /**
-   * Bénéficiaire dont l'adresse du compte n'est plus celle du profil (R-02) : l'API et les règles refusent
-   * tout. La session est fermée aussitôt (`AuthProvider`), avec le motif `adresse-modifiee`.
+   * Bénéficiaire dont l'adresse du compte n'est plus celle du profil (R-02), ou n'est pas vérifiée alors que
+   * le compte est lié à un dossier (T-02), ou dont le profil est illisible (`permission-denied`, T-02) :
+   * l'API et les règles refusent tout. La session est fermée aussitôt (`AuthProvider`), avec le motif
+   * `adresse-modifiee`.
    */
   | 'adresse_discordante';
 
@@ -44,7 +46,7 @@ export const MOTIFS_CONNEXION = {
   session: 'Votre session a expiré. Veuillez vous reconnecter.',
   deconnexion: 'Vous êtes déconnecté·e.',
   'adresse-modifiee':
-    'L’adresse de ce compte a changé : vous ne pouvez plus accéder à votre espace avec ce compte. Contactez l’organisme.',
+    'L’adresse de ce compte a changé ou n’a pas été confirmée : vous ne pouvez plus accéder à votre espace avec ce compte. Contactez l’organisme.',
 } as const;
 export type MotifConnexion = keyof typeof MOTIFS_CONNEXION;
 
@@ -66,6 +68,39 @@ export function courrielCompteDiscordant(
   if (role !== 'beneficiaire') return false;
   const compte = normaliserCourrielSession(courrielCompte);
   return !compte || compte !== normaliserCourrielSession(courrielProfil);
+}
+
+/**
+ * T-02 : session d'un bénéficiaire que l'API et les règles refusent pour une raison d'adresse, traitée comme
+ * `adresse_discordante` (déconnexion, motif `adresse-modifiee`) :
+ * - adresse du compte différente de celle du profil (R-02, `courrielCompteDiscordant`) ;
+ * - compte lié à un dossier (`dossierId`) dont l'adresse n'est pas vérifiée. `courrielVerifie` : vrai si
+ *   l'objet `User` OU le jeton le disent (le premier est à jour après `reload()`, le second après un
+ *   rafraîchissement) ; on ne refuse que si aucun des deux ne l'atteste. Les comptes ouverts par l'équipe
+ *   (`/api/portail/acces`) naissent vérifiés.
+ * Un bénéficiaire sans dossier et non vérifié garde son parcours (rappel `VerificationCourriel`).
+ */
+export function sessionBeneficiaireRefusee(entree: {
+  role: Role;
+  courrielCompte: string | null | undefined;
+  courrielProfil: string | null | undefined;
+  courrielVerifie: boolean;
+  dossierId: string | null | undefined;
+}): boolean {
+  if (entree.role !== 'beneficiaire') return false;
+  if (courrielCompteDiscordant(entree.role, entree.courrielCompte, entree.courrielProfil)) return true;
+  return typeof entree.dossierId === 'string' && entree.dossierId !== '' && !entree.courrielVerifie;
+}
+
+/**
+ * T-02 : lecture de son propre profil `utilisateurs/{uid}` refusée par les règles (`permission-denied`).
+ * La règle n'exige que d'être connecté et de lire son propre document, sauf pour un bénéficiaire dont
+ * l'adresse du jeton diffère de celle du profil : ce refus vaut donc `adresse_discordante`. Par prudence, un
+ * jeton du personnel garde l'ancien comportement (`profil_absent`) : aucun cas connu, mais la déconnexion
+ * « adresse modifiée » n'aurait pas de sens pour lui.
+ */
+export function statutProfilRefuse(roleJeton: Role | null): StatutAuth {
+  return roleJeton !== null && estPersonnel(roleJeton) ? 'profil_absent' : 'adresse_discordante';
 }
 
 /** Normalise un chemin : sans paramètres, avec barre finale (sauf la racine). */

@@ -76,9 +76,12 @@ export interface BilanTraitement {
   attention: boolean;
 }
 
-/** Ligne commune : comment ouvrir le portail à la personne après le traitement. */
+/**
+ * Ligne commune : comment ouvrir le portail à la personne après le traitement. L'adresse de la fiche est à
+ * confirmer avec la personne elle-même avant toute ouverture (T-01).
+ */
 export const LIGNE_CREER_ACCES =
-  'Pour ouvrir le portail à la personne, utilisez « Créer l’accès au portail » dans les actions de la fiche du dossier : un compte neuf est créé à l’adresse courriel de la fiche et la personne reçoit un lien pour définir son mot de passe.';
+  'Pour ouvrir le portail à la personne : confirmez d’abord avec elle l’adresse courriel de la fiche (en personne, ou par téléphone à un numéro connu par une autre voie), puis utilisez « Créer l’accès au portail » dans les actions de la fiche du dossier. Un compte neuf est créé à cette adresse et la personne reçoit un lien pour définir son mot de passe.';
 
 const ligneRendezVousAnnules = (n: number, origine: string) =>
   `${n} ${pluriel(n, 'rendez-vous réservé', 'rendez-vous réservés')} en ligne ${origine} ${pluriel(n, 'a été annulé', 'ont été annulés')} et ${pluriel(n, 'son créneau libéré', 'leurs créneaux libérés')}.`;
@@ -155,22 +158,26 @@ export class ErreurValidationPreDossier extends Error {
   }
 }
 
-/** Ouverture du portail après la validation (étape c). */
-export type ResultatAccesApresValidation =
-  | { etat: 'cree'; courriel: string; courrielEnvoye: boolean }
-  | { etat: 'non_demande' }
-  | { etat: 'sans_courriel' }
-  | { etat: 'echec'; message: string };
-
+/**
+ * Résultat d'une validation avec compte (cumulé sur les essais). La validation n'ouvre jamais le portail
+ * (T-01) : l'adresse de la fiche a été saisie par l'auteur de la pré-demande.
+ */
 export interface ResultatValidationCompte {
   numero: string;
   /** Un compte a effectivement été supprimé (lors de cet essai ou d'un essai précédent). */
   compteRetire: boolean;
   rendezVousAnnules: number;
-  /** Pièces déposées avec l'ancien compte, masquées au portail par l'API (R-04). */
+  /** Pièces déposées avec l'ancien compte, masquées au portail par l'API avec mention de provenance (R-04). */
   piecesMasquees: number;
-  acces: ResultatAccesApresValidation;
+  /** Consentement saisi en ligne remis à `absent` par l'API (T-03). */
+  consentementNeutralise: boolean;
+  /** La fiche a une adresse courriel valide (à confirmer avec la personne avant d'ouvrir le portail). */
+  ficheAvecCourriel: boolean;
 }
+
+/** Ligne : consentement saisi en ligne neutralisé au retrait du compte (T-03). */
+export const LIGNE_CONSENTEMENT_NEUTRALISE =
+  'Le consentement saisi en ligne avec la demande a été remis à « absent », sans partage : recueillez-le auprès de la personne. La pièce signée en ligne reste au dossier comme trace.';
 
 /** Bilan d'une validation d'un pré-dossier lié à un compte du portail. */
 export function bilanValidationCompte(r: ResultatValidationCompte): BilanTraitement {
@@ -184,39 +191,32 @@ export function bilanValidationCompte(r: ResultatValidationCompte): BilanTraitem
   if (r.piecesMasquees > 0) {
     lignes.push(
       r.piecesMasquees > 1
-        ? `${r.piecesMasquees} pièces déposées avec l’ancien compte ont été masquées au portail : relisez-les avec la personne avant de les rendre visibles.`
-        : 'Une pièce déposée avec l’ancien compte a été masquée au portail : relisez-la avec la personne avant de la rendre visible.',
+        ? `${r.piecesMasquees} pièces déposées avec l’ancien compte ont été masquées au portail et marquées « provenance non vérifiée » : relisez-les avec la personne avant de les rendre visibles.`
+        : 'Une pièce déposée avec l’ancien compte a été masquée au portail et marquée « provenance non vérifiée » : relisez-la avec la personne avant de la rendre visible.',
     );
   }
+  if (r.consentementNeutralise) lignes.push(LIGNE_CONSENTEMENT_NEUTRALISE);
   lignes.push(
-    'Les messages écrits avec l’ancien compte restent dans le dossier : relisez-les avec la personne. Le consentement saisi en ligne est à confirmer avec elle.',
+    r.consentementNeutralise
+      ? 'Les messages écrits avec l’ancien compte restent dans le dossier : relisez-les avec la personne.'
+      : 'Les messages écrits avec l’ancien compte restent dans le dossier : relisez-les avec la personne. Si un consentement a été saisi en ligne, confirmez-le avec elle.',
   );
-  switch (r.acces.etat) {
-    case 'cree':
-      lignes.push(
-        r.acces.courrielEnvoye
-          ? `Accès au portail ouvert : un compte neuf a été créé et un lien pour définir le mot de passe a été envoyé à ${r.acces.courriel}.`
-          : `Accès au portail ouvert : un compte neuf a été créé à ${r.acces.courriel}, mais aucun courriel n’a été envoyé.`,
-      );
-      break;
-    case 'echec':
-      lignes.push(
-        `La validation est enregistrée, mais l’accès au portail n’a pas pu être ouvert (${r.acces.message}). ${LIGNE_CREER_ACCES}`,
-      );
-      break;
-    case 'sans_courriel':
-      lignes.push(
-        'La fiche n’a pas d’adresse courriel : ajoutez-la dans la fiche, puis utilisez « Créer l’accès au portail ».',
-      );
-      break;
-    case 'non_demande':
-      lignes.push(LIGNE_CREER_ACCES);
-      break;
+  // T-01 : la validation n'ouvre jamais le portail.
+  if (r.ficheAvecCourriel) {
+    lignes.push(
+      'Le portail n’a pas été ouvert : l’adresse courriel de la fiche a été saisie en ligne par l’auteur de la demande, qui n’est pas forcément la personne.',
+    );
+    lignes.push(LIGNE_CREER_ACCES);
+  } else {
+    lignes.push(
+      'Le portail n’a pas été ouvert et la fiche n’a pas d’adresse courriel valide : obtenez-la de la personne elle-même, ajoutez-la dans la fiche, puis utilisez « Créer l’accès au portail ».',
+    );
   }
   return {
     titre: `Pré-dossier ${r.numero} validé`,
     lignes,
-    attention: r.acces.etat !== 'cree',
+    // Une suite reste toujours à donner : confirmer l'adresse et ouvrir le portail depuis la fiche.
+    attention: true,
   };
 }
 

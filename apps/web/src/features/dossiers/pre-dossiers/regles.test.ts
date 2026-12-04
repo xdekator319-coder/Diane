@@ -95,30 +95,55 @@ describe('messageErreurFusion (R-06)', () => {
   });
 });
 
-describe('bilanValidationCompte (R-01)', () => {
-  const base = { numero: 'P-3', compteRetire: true, rendezVousAnnules: 1, piecesMasquees: 2 };
+describe('bilanValidationCompte (R-01, T-01, T-03)', () => {
+  const base = {
+    numero: 'P-3',
+    compteRetire: true,
+    rendezVousAnnules: 1,
+    piecesMasquees: 2,
+    consentementNeutralise: true,
+    ficheAvecCourriel: true,
+  };
 
-  it('accès ouvert : compte supprimé, réservation annulée, contenu à relire', () => {
-    const b = bilanValidationCompte({
-      ...base,
-      acces: { etat: 'cree', courriel: 'alex@exemple.test', courrielEnvoye: true },
-    });
-    expect(b.attention).toBe(false);
+  it('compte supprimé, réservation annulée, pièces marquées, consentement remis à « absent »', () => {
+    const b = bilanValidationCompte(base);
+    expect(b.titre).toBe('Pré-dossier P-3 validé');
     const texte = b.lignes.join(' ');
     expect(texte).toMatch(/a été supprimé/);
     expect(texte).toMatch(/1 rendez-vous réservé en ligne avec ce compte a été annulé/);
-    expect(texte).toMatch(/2 pièces déposées avec l’ancien compte ont été masquées au portail/);
+    expect(texte).toMatch(
+      /2 pièces déposées avec l’ancien compte ont été masquées au portail et marquées « provenance non vérifiée »/,
+    );
+    expect(texte).toMatch(/consentement saisi en ligne avec la demande a été remis à « absent »/);
+    expect(texte).toMatch(/recueillez-le auprès de la personne/);
     expect(texte).toMatch(/relisez-les avec la personne/);
-    expect(texte).toMatch(/consentement saisi en ligne est à confirmer/);
-    expect(texte).toMatch(/compte neuf a été créé .* alex@exemple\.test/);
   });
 
-  it('échec de l’ouverture : validation acquise, renvoi vers « Créer l’accès au portail »', () => {
-    const b = bilanValidationCompte({ ...base, acces: { etat: 'echec', message: 'Compte du personnel.' } });
+  it('T-01 : le portail n’est jamais ouvert ; adresse à confirmer, puis « Créer l’accès au portail »', () => {
+    const b = bilanValidationCompte(base);
+    // Une suite reste toujours à donner : avertissement.
     expect(b.attention).toBe(true);
-    expect(b.lignes.at(-1)).toMatch(
-      /validation est enregistrée.*Compte du personnel\..*Créer l’accès au portail/,
-    );
+    const texte = b.lignes.join(' ');
+    expect(texte).toMatch(/portail n’a pas été ouvert/);
+    expect(texte).toMatch(/saisie en ligne par l’auteur de la demande/);
+    expect(texte).toMatch(/confirmez d’abord avec elle l’adresse courriel de la fiche/);
+    expect(texte).toMatch(/« Créer l’accès au portail »/);
+    expect(texte).not.toMatch(/Accès au portail ouvert|compte neuf a été créé/);
+  });
+
+  it('consentement non neutralisé : pas de ligne « absent », rappel à confirmer', () => {
+    const b = bilanValidationCompte({ ...base, consentementNeutralise: false, piecesMasquees: 1 });
+    const texte = b.lignes.join(' ');
+    expect(texte).not.toMatch(/remis à « absent »/);
+    expect(texte).toMatch(/Si un consentement a été saisi en ligne, confirmez-le/);
+    expect(texte).toMatch(/Une pièce déposée .* marquée « provenance non vérifiée »/);
+    expect(b.attention).toBe(true);
+  });
+
+  it('fiche sans adresse : à obtenir de la personne elle-même', () => {
+    const b = bilanValidationCompte({ ...base, ficheAvecCourriel: false });
+    expect(b.attention).toBe(true);
+    expect(b.lignes.at(-1)).toMatch(/pas d’adresse courriel valide : obtenez-la de la personne elle-même/);
   });
 
   it('messages d’étape', () => {

@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  reponseAccesPortailSchema,
   reponseFusionPreDossierSchema,
   reponseRetraitAccesPortailSchema,
   type AvecId,
@@ -33,7 +32,6 @@ import {
   ErreurValidationPreDossier,
   MAX_APPELS_FUSION,
   type MotifRefus,
-  type ResultatAccesApresValidation,
   type ResultatFusion,
   type ResultatValidationCompte,
 } from './regles';
@@ -99,11 +97,12 @@ export function validerPreDossier(dossier: AvecId<Dossier>, referentId: string, 
  * Validation d'un pré-dossier lié à un compte du portail (R-01). Les règles refusent `pre_dossier` → `actif`
  * tant que `beneficiaireUid` est renseigné : le compte créé en ligne (par qui a rempli la pré-demande) n'est
  * jamais conservé.
- * a. `POST /api/portail/acces/retrait` : le compte est supprimé, ses réservations en ligne annulées
+ * a. `POST /api/portail/acces/retrait` : le compte est supprimé, ses réservations en ligne annulées, ses
+ *    pièces masquées avec mention de provenance, le consentement saisi en ligne neutralisé (T-03)
  *    (idempotent : un nouvel essai après un échec de b répond `retire: false`) ;
- * b. écriture de la validation (confirmation du serveur attendue) ;
- * c. si demandé et si la fiche a un courriel : `POST /api/portail/acces` crée un compte NEUF à cette adresse.
- *    Un échec de c n'annule rien : la validation reste acquise (bilan en avertissement).
+ * b. écriture de la validation (confirmation du serveur attendue).
+ * La validation n'ouvre JAMAIS le portail (T-01) : l'adresse de la fiche a été saisie par l'auteur de la
+ * pré-demande. L'équipe la confirme avec la personne, puis ouvre le portail depuis la fiche.
  * `retraitPrecedent` : retrait obtenu lors d'un essai précédent (cumul du bilan).
  * @throws {ErreurValidationPreDossier} étape a ou b ; l'intervenant peut réessayer.
  */
@@ -111,7 +110,7 @@ export async function validerPreDossierAvecCompte(
   dossier: AvecId<Dossier>,
   referentId: string,
   uid: string,
-  options: { ouvrirPortail: boolean; retraitPrecedent?: ReponseRetraitAccesPortail | null },
+  retraitPrecedent: ReponseRetraitAccesPortail | null = null,
 ): Promise<ResultatValidationCompte> {
   // a. Retrait du compte (API).
   let retrait: ReponseRetraitAccesPortail;
@@ -120,15 +119,16 @@ export async function validerPreDossierAvecCompte(
       corps: { dossierId: dossier.id },
       schema: reponseRetraitAccesPortailSchema,
     });
-    const avant = options.retraitPrecedent;
+    const avant = retraitPrecedent;
     retrait = {
       ok: true,
       retire: r.retire || !!avant?.retire,
       rendezVousAnnules: r.rendezVousAnnules + (avant?.rendezVousAnnules ?? 0),
       piecesMasquees: r.piecesMasquees + (avant?.piecesMasquees ?? 0),
+      consentementNeutralise: r.consentementNeutralise || !!avant?.consentementNeutralise,
     };
   } catch (e) {
-    throw new ErreurValidationPreDossier('retrait', e, options.retraitPrecedent ?? null);
+    throw new ErreurValidationPreDossier('retrait', e, retraitPrecedent);
   }
 
   // b. Validation (Firestore), confirmée par le serveur.
@@ -146,31 +146,13 @@ export async function validerPreDossierAvecCompte(
     throw new ErreurValidationPreDossier('validation', e, retrait);
   }
 
-  // c. Ouverture du portail : compte neuf à l'adresse de la fiche.
-  const courriel = courrielAccesPortail(dossier.coordonnees.courriel);
-  let acces: ResultatAccesApresValidation;
-  if (!options.ouvrirPortail) acces = { etat: 'non_demande' };
-  else if (!courriel) acces = { etat: 'sans_courriel' };
-  else {
-    try {
-      const r = await appelApi('POST', '/portail/acces', {
-        corps: { dossierId: dossier.id, courriel, envoyerInvitation: true },
-        schema: reponseAccesPortailSchema,
-      });
-      acces = { etat: 'cree', courriel, courrielEnvoye: r.courrielEnvoye };
-    } catch (e) {
-      acces = {
-        etat: 'echec',
-        message: e instanceof ErreurApi ? e.message : 'erreur inattendue',
-      };
-    }
-  }
   return {
     numero: dossier.numero,
     compteRetire: retrait.retire,
     rendezVousAnnules: retrait.rendezVousAnnules,
     piecesMasquees: retrait.piecesMasquees,
-    acces,
+    consentementNeutralise: retrait.consentementNeutralise,
+    ficheAvecCourriel: courrielAccesPortail(dossier.coordonnees.courriel) !== null,
   };
 }
 

@@ -100,3 +100,23 @@ export function nomComplet(identite: { nom: string; prenom: string; nomUsage?: s
   const usage = identite.nomUsage?.trim();
   return usage && usage.toLowerCase() !== identite.nom.trim().toLowerCase() ? `${base} (${usage})` : base;
 }
+
+/**
+ * T-01 : l'adresse courriel d'un dossier venu du portail (`canal: 'portail'`) a été saisie par l'auteur de la
+ * pré-demande, qui n'est pas forcément la personne. Le portail n'y est ouvert (« Accès au portail ») et les
+ * rappels par courriel n'y sont envoyés qu'une fois cette adresse confirmée avec la personne par un membre du
+ * personnel (`interne/controle.adressePortail`, écrit par l'API). La confirmation vaut pour une adresse : si le
+ * courriel de la fiche change, il est de nouveau à confirmer. Les autres canaux ne sont pas concernés
+ * (adresse saisie par le personnel). Comparaison sans casse ni espaces.
+ */
+export function adressePortailConfirmee(
+  canal: unknown,
+  courrielFiche: string | null | undefined,
+  confirmation: { courriel?: unknown } | null | undefined,
+): boolean {
+  if (canal !== 'portail') return true;
+  const fiche = typeof courrielFiche === 'string' ? courrielFiche.trim().toLowerCase() : '';
+  const confirme =
+    typeof confirmation?.courriel === 'string' ? confirmation.courriel.trim().toLowerCase() : '';
+  return fiche !== '' && fiche === confirme;
+}

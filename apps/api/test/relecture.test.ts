@@ -157,7 +157,13 @@ describe('R-01 / R-08 : retrait de l’accès au portail', () => {
   it('pré-dossier, par l’accueil : compte et profil supprimés, dossier détaché, réservation annulée', async () => {
     const r = await retirer('acc1', 'accueil');
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ ok: true, retire: true, rendezVousAnnules: 1, piecesMasquees: 1 });
+    expect(await r.json()).toEqual({
+      ok: true,
+      retire: true,
+      rendezVousAnnules: 1,
+      piecesMasquees: 1,
+      consentementNeutralise: false,
+    });
     // R-04 : la pièce déposée par le compte retiré est masquée au portail, pas celle de l'équipe.
     expect(sim.lire('dossiers/pre1/documents/p1')).toMatchObject({
       visiblePortail: false,
@@ -192,7 +198,13 @@ describe('R-01 / R-08 : retrait de l’accès au portail', () => {
     expect((await retirer('acc1', 'accueil')).status).toBe(200);
     const audits = sim.collection('audit').length;
     const r = await retirer('acc1', 'accueil');
-    expect(await r.json()).toEqual({ ok: true, retire: false, rendezVousAnnules: 0, piecesMasquees: 0 });
+    expect(await r.json()).toEqual({
+      ok: true,
+      retire: false,
+      rendezVousAnnules: 0,
+      piecesMasquees: 0,
+      consentementNeutralise: false,
+    });
     expect(sim.collection('audit')).toHaveLength(audits);
   });
 
@@ -206,8 +218,25 @@ describe('R-01 / R-08 : retrait de l’accès au portail', () => {
   it('dossier actif : réservation en ligne détachée (non annulée), puis « Accès au portail » ouvre un compte neuf', async () => {
     sim.poser('dossiers/pre1', { ...sim.lire('dossiers/pre1')!, statut: 'actif', equipeIds: ['int1'] });
     const r = await retirer('int1', 'intervenant');
-    expect(await r.json()).toEqual({ ok: true, retire: true, rendezVousAnnules: 0, piecesMasquees: 0 });
+    expect(await r.json()).toEqual({
+      ok: true,
+      retire: true,
+      rendezVousAnnules: 0,
+      piecesMasquees: 0,
+      consentementNeutralise: false,
+    });
     expect(sim.lire('rendezVous/r1')).toMatchObject({ statut: 'planifie', beneficiaireUid: null });
+    // T-01 : dossier venu du portail → l'adresse est d'abord confirmée avec la personne.
+    const confirmation = await app.request(
+      '/api/portail/acces/adresse',
+      requeteJson('POST', await jetonId({ uid: 'int1', role: 'intervenant', totp: true }), {
+        dossierId: 'pre1',
+        courriel: 'ben1@exemple.test',
+        moyen: 'en_personne',
+      }),
+      env,
+    );
+    expect(confirmation.status).toBe(200);
     const acces = await app.request(
       '/api/portail/acces',
       requeteJson('POST', await jetonId({ uid: 'int1', role: 'intervenant', totp: true }), {

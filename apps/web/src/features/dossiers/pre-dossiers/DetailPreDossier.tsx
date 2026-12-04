@@ -1,6 +1,6 @@
 'use client';
 
-import { nomComplet, type AvecId, type Dossier } from '@diane/shared';
+import { nomComplet, type AvecId, type Dossier, type ReponseRetraitAccesPortail } from '@diane/shared';
 import { ArrowLeftIcon, CheckIcon, SearchIcon, XIcon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -18,7 +18,7 @@ import {
   validerPreDossier,
   validerPreDossierAvecCompte,
 } from './actions';
-import { DialogueRefus, DialogueValidation, type OptionsValidationCompte } from './DialoguesPreDossier';
+import { DialogueRefus, DialogueValidation } from './DialoguesPreDossier';
 import {
   bilanFusion,
   bilanValidationCompte,
@@ -99,8 +99,11 @@ export function DetailPreDossier({
   };
 
   /** Validation avec compte lié (R-01) : l'erreur d'une étape remonte au dialogue, qui reste ouvert. */
-  const validerAvecCompte = async (referentId: string, options: OptionsValidationCompte) => {
-    const resultat = await validerPreDossierAvecCompte(dossier, referentId, acteur.uid, options);
+  const validerAvecCompte = async (
+    referentId: string,
+    retraitPrecedent: ReponseRetraitAccesPortail | null,
+  ) => {
+    const resultat = await validerPreDossierAvecCompte(dossier, referentId, acteur.uid, retraitPrecedent);
     setDialogue(null);
     const bilan = bilanValidationCompte(resultat);
     toast.success(bilan.titre);
@@ -232,12 +235,20 @@ export function DetailPreDossier({
         <DialogueValidation
           numero={dossier.numero}
           compteLie={typeof dossier.beneficiaireUid === 'string'}
+          venuDuPortail={dossier.canal === 'portail'}
           courrielFiche={dossier.coordonnees.courriel ?? null}
           onFermer={() => setDialogue(null)}
           onValider={(referentId) => {
             void validerPreDossier(dossier, referentId, acteur.uid);
+            const details = [
+              // T-01 : adresse saisie en ligne par l'auteur de la demande.
+              dossier.canal === 'portail'
+                ? 'Avant d’ouvrir le portail, confirmez l’adresse courriel de la fiche avec la personne.'
+                : '',
+              estEnLigne() ? '' : 'En attente de synchronisation.',
+            ].filter(Boolean);
             toast.success(`Dossier ${dossier.numero} validé.`, {
-              description: estEnLigne() ? undefined : 'En attente de synchronisation.',
+              description: details.length > 0 ? details.join(' ') : undefined,
             });
             onTermine();
           }}
