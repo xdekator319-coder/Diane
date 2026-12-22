@@ -15,7 +15,7 @@
   "dependencies": {
     "@diane/shared": "*",
     "hono": "^4.13.23",
-    "jose": "^6.2.19",
+    "jose": "^6.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
